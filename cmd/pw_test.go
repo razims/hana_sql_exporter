@@ -5,9 +5,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/razims/hana_sql_exporter/cmd"
+	"github.com/razims/hana_sql_exporter/internal"
 	"github.com/stretchr/testify/assert"
-	"github.com/ulranh/hana_sql_exporter/cmd"
-	"github.com/ulranh/hana_sql_exporter/internal"
 )
 
 var pw1 = "1234"

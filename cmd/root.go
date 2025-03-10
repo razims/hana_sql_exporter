@@ -24,10 +24,10 @@ import (
 	goHdbDriver "github.com/SAP/go-hdb/driver"
 	homedir "github.com/mitchellh/go-homedir"
 	"github.com/pkg/errors"
+	"github.com/razims/hana_sql_exporter/internal"
 	log "github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
-	"github.com/ulranh/hana_sql_exporter/internal"
 )
 
 // TenantInfo - tennant data

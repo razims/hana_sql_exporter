@@ -15,7 +15,7 @@
 package main
 
 import (
-	"github.com/ulranh/hana_sql_exporter/cmd"
+	"github.com/razims/hana_sql_exporter/cmd"
 
 	log "github.com/sirupsen/logrus"
 )

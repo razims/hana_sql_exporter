@@ -3,6 +3,9 @@
 *.save
 hana_sql_exporter
 
+config.toml
+.idea/
+
 # configfile tests in root folder
 /hana_sql_exporter.*
 /.hana_sql_exporter.*

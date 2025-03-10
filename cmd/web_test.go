@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
-	"github.com/ulranh/hana_sql_exporter/cmd"
+	"github.com/razims/hana_sql_exporter/cmd"
 
 	"github.com/stretchr/testify/assert"
 )

@@ -1,6 +1,6 @@
 package cmd_test
 
-import "github.com/ulranh/hana_sql_exporter/cmd"
+import "github.com/razims/hana_sql_exporter/cmd"
 
 func getTestConfig(mCnt, tCnt int) *cmd.Config {
 	mi := []cmd.MetricInfo{
