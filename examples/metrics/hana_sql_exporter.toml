@@ -25,7 +25,10 @@
 [[tenants]]
   name = "d02"
   tags = []
-  connstr = "host2.example.com:31044"
+  # Connect via the system database's SQL port and route to the tenant, so
+  # the tenant's own SQL port does not need to be known:
+  connstr = "host2.example.com:31013"
+  database_name = "D02"
   user = "monitor"
   # no password_file / password_env: read from HANA_SQL_EXPORTER_PASSWORD_D02
   # Schemas are discovered from the user's privileges. List them explicitly

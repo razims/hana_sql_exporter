@@ -72,7 +72,8 @@ A complete example is in [examples/metrics/hana_sql_exporter.toml](examples/metr
 | Key | Required | Description |
 |---|---|---|
 | `name` | yes | Unique name, exported as the `tenant` label. |
-| `connstr` | yes | SQL endpoint as `host:port`. On the system database, `select database_name, sql_port from sys_databases.m_services` lists the tenant SQL ports. |
+| `connstr` | yes | SQL endpoint as `host:port`: the tenant's own SQL port, or the system database's SQL port (`3<NN>13`) together with `database_name`. On the system database, `select database_name, sql_port from sys_databases.m_services where sql_port <> 0` lists the tenant SQL ports. |
+| `database_name` | | Tenant database to route to through the system database at `connstr`, so only the system database port needs to be known. |
 | `user` | yes | Database user. |
 | `password_file` | | File holding the password (trailing newline ignored). Re-read after an authentication failure, so a rotated password is picked up without a restart. |
 | `password_env` | | Environment variable holding the password. |

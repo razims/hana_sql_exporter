@@ -52,8 +52,13 @@ type Tenant struct {
 	Name string `toml:"name"`
 	// Tags select which metrics apply to the tenant (see Metric.TagFilter).
 	Tags []string `toml:"tags"`
-	// ConnStr is the SQL endpoint as host:port.
+	// ConnStr is the SQL endpoint as host:port: either the tenant's own SQL
+	// port, or the system database's SQL port together with DatabaseName.
 	ConnStr string `toml:"connstr"`
+	// DatabaseName routes the connection through the system database at
+	// ConnStr to the named tenant database, so only the system database's
+	// SQL port (3<NN>13) needs to be known.
+	DatabaseName string `toml:"database_name"`
 	// User is the HANA database user.
 	User string `toml:"user"`
 	// PasswordFile is a file holding the password (e.g. a mounted

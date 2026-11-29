@@ -61,6 +61,17 @@ func TestParseCaseInsensitiveKeys(t *testing.T) {
 	}
 }
 
+func TestParseDatabaseName(t *testing.T) {
+	data := strings.Replace(validTOML, `user = "monitor"`, "user = \"monitor\"\n  database_name = \"BH1\"", 1)
+	cfg, err := Parse([]byte(data))
+	if err != nil {
+		t.Fatalf("Parse() error = %v", err)
+	}
+	if got := cfg.Tenants[0].DatabaseName; got != "BH1" {
+		t.Errorf("database_name = %q, want BH1", got)
+	}
+}
+
 func TestParseRejectsUnknownKeys(t *testing.T) {
 	data := validTOML + "\nsecret = [1, 2, 3]\n"
 	_, err := Parse([]byte(data))

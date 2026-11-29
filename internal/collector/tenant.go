@@ -182,6 +182,7 @@ func OpenHDB(t *config.Tenant, opts Options) (*sql.DB, error) {
 	}
 	cc := hdb.NewConnectorConfig()
 	cc.Host = t.ConnStr
+	cc.DatabaseName = t.DatabaseName
 	cc.Username = t.User
 	cc.Password = password
 	var mu sync.Mutex // go-hdb may call RefreshPassword concurrently
