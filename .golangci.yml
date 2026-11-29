@@ -15,8 +15,6 @@ linters:
       - common-false-positives
       - legacy
       - std-error-handling
-    paths:
-      - internal/hana_sql_exporter.pb.go
 
 formatters:
   enable:
