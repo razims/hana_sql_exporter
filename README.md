@@ -1,151 +1,218 @@
-## SAP Hana SQL Exporter for Prometheus  [![CI](https://github.com/razims/hana_sql_exporter/actions/workflows/ci.yml/badge.svg)](https://github.com/razims/hana_sql_exporter/actions/workflows/ci.yml) [![Go Report Card](https://goreportcard.com/badge/github.com/razims/hana_sql_exporter)](https://goreportcard.com/report/github.com/razims/hana_sql_exporter)  [![Docker Pulls](https://img.shields.io/docker/pulls/ulranh/hana-sql-exporter)](https://hub.docker.com/r/ulranh/hana-sql-exporter)
+# SAP HANA SQL Exporter for Prometheus
 
-The purpose of this exporter is to support monitoring SAP and SAP HanaDB  instances with [Prometheus](https://prometheus.io) and [Grafana](https://grafana.com).
+[![CI](https://github.com/razims/hana_sql_exporter/actions/workflows/ci.yml/badge.svg)](https://github.com/razims/hana_sql_exporter/actions/workflows/ci.yml)
+[![Go Report Card](https://goreportcard.com/badge/github.com/razims/hana_sql_exporter)](https://goreportcard.com/report/github.com/razims/hana_sql_exporter)
+
+`hana_sql_exporter` monitors SAP HANA databases, and the SAP systems running on
+them, with [Prometheus](https://prometheus.io) and [Grafana](https://grafana.com).
+Every metric is a SQL query from the config file: the first column is the sample
+value, every further column becomes a label.
+
+- Any number of tenants, selected per metric by tags and schemas
+- Passwords from files (e.g. Kubernetes Secrets, rotated without restart) or environment variables
+- TLS to HANA (required for SAP HANA Cloud), TLS and basic auth for `/metrics`
+- Bounded database load: per-tenant query concurrency, row limits, scrape deadlines that cancel running statements
+- Failures stay local: an unreachable tenant or a broken query never fails the whole scrape, and is reported by the exporter's own metrics
 
 ## Installation
 
-The exporter can be downloaded as [released Version](https://github.com/razims/hana_sql_exporter/releases/latest). To build the current version you need the [Go](https://golang.org/) programming language:
+Download a binary from the [releases](https://github.com/razims/hana_sql_exporter/releases/latest),
+use the container image `ghcr.io/razims/hana_sql_exporter`, or build it with Go 1.26 or later:
 
-
-```
-$ git clone git@github.com:ulranh/hana_sql_exporter.git
-$ cd hana_sql_exporter
-$ go build
-```
-## Preparation
-
-#### Database User
-A database user is necessary for every tenant with read access for all affected schemas:
-
-```
-# Login with authorized user:
-$ create user <user> password <pw> no force_first_password_change;
-$ alter user <user> disable password lifetime;
-$ grant catalog read to <user>;
-
-# Login with authorized user:
-$ grant select on schema <schema> to <user>;
-# <schema>: _SYS_STATISTICS, SAPABAP1, SAPHANADB ... 
+```sh
+git clone https://github.com/razims/hana_sql_exporter.git
+cd hana_sql_exporter
+go build
 ```
 
-#### Configfile
-The next necessary piece is a [toml](https://github.com/toml-lang/toml) configuration file where the encrypted passwords, the tenant- and metric-information are stored. The expected default name is .hana_sql_exporter.toml and the expected default location of this file is the users home directory. The flag --config (-c) can be used to assign other locations or names.
+## Database user
 
-The file contains a Tenants slice followed by a Metrics Slice:
+Create a dedicated, read-only user per tenant. The exporter only checks that a
+query starts with `SELECT` or `WITH`; **that is not a security boundary**, so
+the database user's privileges are what keep the exporter read-only.
 
-```
-[[Tenants]]
-  Name = "q01"
-  Tags = ["abap", "ewm"]
-  ConnStr = "hanaq01.example.com:32041"
-  User = "dbuser1"
-
-[[Tenants]]
-  Name = "q02"
-  Tags = ["abap", "erp"]
-  ConnStr = "hanaqj1.example.com:31044"
-  User = "dbuser2"
-
-[[Metrics]]
-  Name = "hdb_backup_status"
-  Help = "Status of last hana backup."
-  MetricType = "gauge"
-  TagFilter = []
-  SchemaFilter = [] # the sys schema will be added automatically
-  SQL = "select (case when state_name = 'successful' then 0 when state_name = 'running' then 1 else -1 end) as val, entry_type_name as type from <SCHEMA>.m_backup_catalog where entry_id in (select max(entry_id) from m_backup_catalog group by entry_type_name)"
-
-[[Metrics]]
-  Name = "hdb_cancelled_jobs"
-  Help = "Sap jobs with status cancelled/aborted (today)"
-  MetricType = "counter"
-  TagFilter = ["abap"]
-  SchemaFilter = ["sapabap1", "sapabap","sapewm"]
-  SQL = "select count(*) from <SCHEMA>.tbtco where enddate=current_utcdate and status='A'"
+```sql
+CREATE USER monitor PASSWORD "<password>" NO FORCE_FIRST_PASSWORD_CHANGE;
+ALTER USER monitor DISABLE PASSWORD LIFETIME;
+GRANT MONITORING TO monitor;                 -- system views (M_* views)
+GRANT SELECT ON SCHEMA SAPABAP1 TO monitor;  -- only for metrics on application tables
 ```
 
-Below is a description of the tenant and metric struct fields:
+## Configuration
 
-#### Tenant information
+The config file is [TOML](https://toml.io). Unknown keys are rejected and all
+problems are reported at once, so validate changes before deploying:
 
-| Field      | Type         | Description | Example |
-| ---------- | ------------ |------------ | ------- |
-| Name       | string       | SAP Hana tenant name | "P01", "q02" |
-| Tags       | string array | Tags describing the system | ["abap", "erp"], ["systemdb"], ["java"] |
-| ConnStr | string       | Connection string \<hostname\>:\<tenant sql port\> - the sql port can be selected in the following way on the system db: "select database_name,sql_port from sys_databases.m_services"  | "host.domain:31041" | 
-| User       | string       | Tenant database user name | |
-
-#### Metric information
-
-| Field        | Type         | Description | Example |
-| ------------ | ------------ |------------ | ------- |
-| Name         | string       | Metric name (words separated by underscore, otherwise a panic can occur)| "hdb_info" |
-| Help         | string       | Metric help text | "Hana database version and uptime"|
-| MetricType   | string       | Type of metric | "counter" or "gauge" |
-| TagFilter    | string array | The metric will only be executed, if all values correspond with the existing tenant tags | TagFilter ["abap", "erp"] needs at least tenant Tags ["abap", "erp"] otherwise the metric will not be used |
-| SchemaFilter | string array | The metric will only be used, if the tenant user has one of schemas in SchemaFilter assigned. The first matching schema will be replaced with the <SCHEMA> placeholder of the select.  | ["sapabap1", "sapewm"] |
-| SQL          | string       | The select is responsible for the data retrieval. Conventionally the first column must represent the value of the metric. The following columns are used as labels and must be string values. The tenant name and the tenant usage are default labels for every metric and need not to be added in the select. | "select days_between(start_time, current_timestamp) as uptime, version from \<SCHEMA\>.m_database" (SCHEMA uppercase) |
-
-#### Database passwords
-
-With the following commands the passwords for the example tenants above can be written to the Secret section of the configfile:
-```
-$ ./hana_sql_exporter pw --tenant q01 --config ./hana_sql_exporter.toml
-$ ./hana_sql_exporter pw -t qj1 -c ./.hana_sql_exporter.toml
-```
-With one password for multiple tenants, the following notation is also possible:
-```
-$ ./hana_sql_exporter pw --tenant q01,qj1 --config ./hana_sql_exporter.toml
+```sh
+hana_sql_exporter check --config hana_sql_exporter.toml            # validate
+hana_sql_exporter check --config hana_sql_exporter.toml --connect  # also connect and run every query once
 ```
 
-## Usage
+A complete example is in [examples/metrics/hana_sql_exporter.toml](examples/metrics/hana_sql_exporter.toml).
 
-Now the web server can be started:
-#### Binary
+```toml
+[[tenants]]
+  name = "d01"
+  tags = ["abap", "erp"]
+  connstr = "hana1.example.com:31041"
+  user = "monitor"
+  password_file = "/etc/hana_sql_exporter/secrets/d01"
 
-The default port is 9658 which can be changed with the -port flag. The standard timeout is set to 10 seconds, which means that if a scrape for one metric and tenant takes more than 10 seconds, it will be aborted. This is normally only the case, if a tenant is overloaded or the selects are really extensive. In my experience the scrapes for 25 tenants and 30 metrics in one config file take approximately 250ms altogether, if all tenants are responsive. Normally I set the timeout flag to 5 seconds, the scrape timeout for the corresponding Prometheus job to 10 seconds and the scrape intervall to one minute.
-
-```
-$ ./hana_sql_exporter web --config ./hana_sql_exporter.toml --timeout 5
-```
-Then you should be able to find the desired metrics after calling ``localhost:9658/metrics`` in the browser.
-
-#### Docker
-The Docker image can be downloaded from Docker Hub or built with the Dockerfile. Then it can be started as follows:
-```
-$ docker run -d --name=hana_exporter --restart=always -p 9658:9658 -v /home/<user>/.hana_sql_exporter.toml:/app/.hana_sql_exporter.toml <image name>
-```
-#### Kubernetes
-An example config can be found in the examples folder. First of all create a sap namespace. Then apply the created configfile as configmap and start the deployment:
-```
-$ kubectl apply -f sap-namespace.yaml 
-$ kubectl create configmap hana-config -n sap --from-file ./hana_sql_exporter.toml -o yaml
-$ kubectl apply -f hana-deployment.yaml
+[[metrics]]
+  name = "hdb_jobs_cancelled_today"
+  help = "SAP background jobs cancelled today (UTC)."
+  metrictype = "gauge"
+  tagfilter = ["abap"]
+  schemafilter = ["sapabap1", "sapabap", "sapewm"]
+  sql = "select count(*) from <SCHEMA>.tbtco where enddate = current_utcdate and status = 'A'"
 ```
 
-Configfile changes can be applied in the following way:
-```
-$ kubectl create configmap hana-config -n sap --from-file ./hana_sql_exporter.toml -o yaml --dry-run | sudo kubectl replace -f -
-$ kubectl scale --replicas=0 -n sap deployment hana-sql-exporter
-$ kubectl scale --replicas=1 -n sap deployment hana-sql-exporter
-```
-#### Prometheus configfile
-The necessary entries in the prometheus configfile can look something like the following:
-```
-  - job_name: sap
-        scrape_interval: 60s
-        static_configs:
-          - targets: ['172.45.111.105:9658']
-            labels:  {'instance': 'hana-exporter-test'}
-          - targets: ['hana-exporter.sap.svc.cluster.local:9658']
-            labels:  {'instance': 'hana-exporter-dev'}
+### Tenants
+
+| Key | Required | Description |
+|---|---|---|
+| `name` | yes | Unique name, exported as the `tenant` label. |
+| `connstr` | yes | SQL endpoint as `host:port`. On the system database, `select database_name, sql_port from sys_databases.m_services` lists the tenant SQL ports. |
+| `user` | yes | Database user. |
+| `password_file` | | File holding the password (trailing newline ignored). Re-read after an authentication failure, so a rotated password is picked up without a restart. |
+| `password_env` | | Environment variable holding the password. |
+| `tags` | | Tags such as `abap`, `erp`, `systemdb`; see `tagfilter`. |
+| `schemas` | | Schemas the user may read, in catalog spelling (usually upper case). If omitted, they are discovered from the user's effective privileges (including roles). |
+| `tls.enabled` | | Encrypt the connection. Required for SAP HANA Cloud. |
+| `tls.server_name` | | Host name to verify; defaults to the `connstr` host. |
+| `tls.ca_file` | | PEM bundle of trusted CAs; defaults to the system CA pool. |
+| `tls.insecure_skip_verify` | | Disable certificate verification (testing only). |
+
+If neither `password_file` nor `password_env` is set, the password is read from
+`HANA_SQL_EXPORTER_PASSWORD_<NAME>`: the tenant name upper-cased, every character
+other than `A-Z` and `0-9` replaced by `_` (tenant `prod-1` → `HANA_SQL_EXPORTER_PASSWORD_PROD_1`).
+Passwords never belong in the config file.
+
+### Metrics
+
+| Key | Required | Description |
+|---|---|---|
+| `name` | yes | Prometheus metric name (`[a-zA-Z_:][a-zA-Z0-9_:]*`). The prefixes `hana_sql_exporter_`, `go_`, `process_` and `promhttp_` are reserved. |
+| `help` | yes | Help text. |
+| `metrictype` | yes | `gauge` or `counter`. Use counters only for values that never decrease; daily totals that reset are gauges. |
+| `sql` | yes | `SELECT` (or `WITH`) query, see below. |
+| `tagfilter` | | The metric runs only on tenants carrying **all** of these tags. |
+| `schemafilter` | | Candidate schemas for `<SCHEMA>`. The first one the tenant can read is used; tenants that can read none are skipped. Empty means `SYS`. |
+
+Query results:
+
+- The **first column** is the value. It must be numeric (integer, float, decimal or boolean). Rows with a `NULL` value are skipped.
+- **Every further column** becomes a label, named after the column (lower-cased, other characters replaced by `_`; use aliases for expressions). Values are exported exactly as returned, apart from trimming surrounding whitespace. `NULL` becomes an empty value, which Prometheus treats as an absent label.
+- The labels `tenant` and `usage` (from `SYS.M_DATABASE`) are added to every sample, so a query must not return columns with these names.
+- Every row must have a distinct label set. Aggregate the rows or add a distinguishing column, e.g. `host` on scale-out systems.
+- `<SCHEMA>` is replaced by the quoted schema name.
+
+A query that violates these rules fails on its own (see `hana_sql_exporter_query_errors_total`). Other metrics and tenants are not affected.
+
+## Running
+
+```sh
+export HANA_SQL_EXPORTER_PASSWORD_D02='...'
+hana_sql_exporter web --config hana_sql_exporter.toml
 ```
 
-## Result
-The resulting information can be found in the Prometheus expression browser and can be used as normal for creating alerts or displaying dashboards in Grafana.
+Metrics are served at `http://localhost:9658/metrics`. `/healthz` is a liveness endpoint.
 
-The image below shows for example the duration of all complete data backups. With one dashboard it is possible to detect hanging or aborted backups of all systems:
+| Flag | Default | Description |
+|---|---|---|
+| `-c`, `--config` | `hana_sql_exporter.toml` | Config file. |
+| `-t`, `--timeout` | `10s` | Maximum duration of a scrape. A shorter Prometheus scrape timeout takes precedence. Queries still running at the deadline are cancelled on the server. |
+| `--query.max-concurrency` | `4` | Maximum concurrent queries per tenant, across all scrapes. |
+| `--query.max-rows` | `1000` | Maximum rows per query and tenant. Larger results fail instead of creating unbounded series. |
+| `--web.listen-address` | `:9658` | Listen address (repeatable). |
+| `--web.config.file` | | [exporter-toolkit web config](https://github.com/prometheus/exporter-toolkit/blob/master/docs/web-configuration.md) enabling TLS and basic auth, see [examples/web-config.yml](examples/web-config.yml). |
+| `--web.telemetry-path` | `/metrics` | Metrics path. |
+| `--web.max-requests` | `4` | Maximum concurrent scrapes; additional requests get HTTP 503. |
+| `--log.level` | `info` | `debug`, `info`, `warn` or `error`. |
+| `--log.format` | `logfmt` | `logfmt` or `json`. |
 
- ![backups](/examples/images/backups.png)
+The exporter starts without waiting for the databases. Tenants that cannot be
+reached are reported as down and retried on every scrape.
 
-## More Information
-* [Monitoring SAP and Hana Instances with Prometheus and Grafana](https://blogs.sap.com/2020/02/07/monitoring-sap-and-hana-instances-with-prometheus-and-grafana/) 
+### Exporter metrics
+
+| Metric | Description |
+|---|---|
+| `hana_sql_exporter_tenant_up{tenant}` | 1 if the tenant was reachable during the scrape. |
+| `hana_sql_exporter_query_success{metric,tenant}` | 1 if the query succeeded during the scrape. |
+| `hana_sql_exporter_query_duration_seconds{metric,tenant}` | Query duration. |
+| `hana_sql_exporter_query_last_success_timestamp_seconds{metric,tenant}` | Time of the last successful query. |
+| `hana_sql_exporter_query_errors_total{metric,tenant,reason}` | Failed queries; `reason` is `timeout`, `query`, `scan`, `value`, `labels`, `duplicate` or `row_limit`. Details are logged. |
+| `hana_sql_exporter_scrape_duration_seconds` | Scrape duration. |
+| `hana_sql_exporter_build_info` | Version information. |
+
+Example alerts:
+
+```yaml
+- alert: HanaTenantDown
+  expr: hana_sql_exporter_tenant_up == 0
+  for: 5m
+- alert: HanaMetricQueryFailing
+  expr: hana_sql_exporter_query_success == 0
+  for: 15m
+```
+
+### Docker
+
+```sh
+docker run -d --name hana_sql_exporter -p 9658:9658 \
+  -v "$PWD/hana_sql_exporter.toml:/etc/hana_sql_exporter/hana_sql_exporter.toml:ro" \
+  -e HANA_SQL_EXPORTER_PASSWORD_D01 \
+  ghcr.io/razims/hana_sql_exporter:<version>
+```
+
+The image runs as a non-root user, contains CA certificates and expects the
+config at `/etc/hana_sql_exporter/hana_sql_exporter.toml`.
+
+### Kubernetes
+
+[examples/kubernetes](examples/kubernetes) contains a Deployment with the
+config in a ConfigMap and the passwords in a Secret mounted as files, plus a
+Service, a NetworkPolicy restricting access to Prometheus and a ServiceMonitor
+for the Prometheus Operator:
+
+```sh
+kubectl create namespace monitoring
+kubectl -n monitoring create configmap hana-sql-exporter-config --from-file=hana_sql_exporter.toml
+kubectl -n monitoring create secret generic hana-sql-exporter-passwords --from-file=d01=./d01.password
+kubectl apply -f examples/kubernetes/hana-sql-exporter.yaml
+```
+
+### Prometheus
+
+```yaml
+scrape_configs:
+  - job_name: hana
+    scrape_interval: 60s
+    scrape_timeout: 15s
+    static_configs:
+      - targets: ["hana-sql-exporter.monitoring.svc:9658"]
+```
+
+## Security
+
+- `/metrics` can expose business data (order values, job names) and every scrape runs queries. Restrict network access, and enable TLS and basic auth with `--web.config.file` where Prometheus does not run on a trusted network.
+- Use a dedicated database user with only the privileges the configured queries need.
+- Keep passwords in files or environment variables managed by a secret store, never in the config file or a ConfigMap.
+- Enable `tls` for tenants reached over untrusted networks.
+
+## Upgrading from 1.x
+
+Version 2 is a redesign with breaking changes:
+
+- **Passwords:** the `pw` command and the encrypted `Secret` in the config file are gone. Remove the `Secret` entry and provide passwords via `password_file`, `password_env` or `HANA_SQL_EXPORTER_PASSWORD_<NAME>`. The old file stored the decryption key next to the encrypted passwords, so rotate any password that was kept in it.
+- **Strict config:** unknown keys and invalid values are startup errors (`hana_sql_exporter check` lists them). `help` is now required. Keys are case-insensitive, so `ConnStr`, `MetricType` and `SQL` keep working.
+- **Default config path:** `./hana_sql_exporter.toml` instead of `~/.hana_sql_exporter.toml`; in the image, `/etc/hana_sql_exporter/hana_sql_exporter.toml`.
+- **Flags:** `--timeout` takes a duration (`10s`, not `10`) and defaults to 10s. `--port` is replaced by `--web.listen-address`.
+- **Label values** are exported as returned by HANA, no longer lower-cased with spaces replaced by `_`. `tenant` is exported as written in the config, `usage` as returned by HANA (e.g. `PRODUCTION`). Adjust dashboards and alerts that match the old values.
+- **Schema filter:** `SYS` is no longer appended to every `schemafilter`. A metric whose filter matches no readable schema is skipped on that tenant instead of running against `SYS`. An empty filter still means `SYS`.
+- **Example metrics** were corrected (replication status, multi-host connection counts, per-database status) and daily totals changed from counters to gauges.
+
+## License
+
+Apache License 2.0, see [LICENSE](LICENSE).

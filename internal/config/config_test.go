@@ -243,3 +243,23 @@ func TestLoad(t *testing.T) {
 		t.Fatal("Load() of missing file succeeded")
 	}
 }
+
+// The shipped example must always be a valid configuration.
+func TestExampleConfigIsValid(t *testing.T) {
+	cfg, err := Load(filepath.Join("..", "..", "examples", "metrics", "hana_sql_exporter.toml"))
+	if err != nil {
+		t.Fatalf("example config: %v", err)
+	}
+	// Every example metric must be eligible for at least one example tenant.
+	for _, m := range cfg.Metrics {
+		eligible := false
+		for i := range cfg.Tenants {
+			if m.AppliesTo(&cfg.Tenants[i]) {
+				eligible = true
+			}
+		}
+		if !eligible {
+			t.Errorf("example metric %q applies to no example tenant", m.Name)
+		}
+	}
+}
