@@ -1,12 +1,10 @@
 package cmd_test
 
 import (
-	"math/rand"
+	"crypto/rand"
 	"testing"
-	"time"
 
 	"github.com/razims/hana_sql_exporter/cmd"
-	"github.com/razims/hana_sql_exporter/internal"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -72,7 +70,7 @@ func Test_GetSecretMap(t *testing.T) {
 	config.Secret = nil
 	res, err := config.GetSecretMap()
 	assert.Nil(err)
-	assert.Equal(res, internal.Secret{})
+	assert.Empty(res.GetName())
 
 	// bad secret
 	config.Secret = []byte("no secret")
@@ -112,7 +110,6 @@ func Test_PwEncryptDecrypt(t *testing.T) {
 
 	// create secret
 	secretkey := make([]byte, 32)
-	rand.Seed(time.Now().UnixNano())
 	_, err := rand.Read(secretkey)
 	assert.Nil(err)
 
@@ -153,54 +150,3 @@ func Test_FindTenant(t *testing.T) {
 	ti3 := config.FindTenant("D04")
 	assert.Equal(ti3, cmd.TenantInfo{})
 }
-
-// func Test_AddPwExistingTenantEmptySecret(t *testing.T) {
-// 	assert := assert.New(t)
-// 	config := getTestConfig(2, 3)
-
-// 	config.Secret, err = config.AddSecret("D01", []byte(pw1))
-// 	assert.Nil(err)
-
-// 	sm1, err := config.GetSecretMap()
-// 	assert.Nil(err)
-
-// 	tpw1, err := cmd.GetPassword(sm1, "d01")
-// 	assert.Nil(err)
-// 	assert.Equal(tpw1, pw1)
-// }
-
-// func Test_AddPwExistingTenants(t *testing.T) {
-// 	assert := assert.New(t)
-// 	config := getTestConfig(2, 3)
-
-// 	config.Secret, err = config.AddSecret("D01", []byte(pw1))
-// 	assert.Nil(err)
-
-// 	config.Secret, err = config.AddSecret("d03,D02", []byte(pw1))
-// 	assert.Nil(err)
-
-// 	config.Secret, err = config.AddSecret("D01", []byte(pw2))
-// 	assert.Nil(err)
-
-// 	sm, err := config.GetSecretMap()
-// 	assert.Nil(err)
-
-// 	tpw1, err := cmd.GetPassword(sm, "d03")
-// 	assert.Nil(err)
-// 	assert.Equal(tpw1, pw1)
-// 	tpw2, err := cmd.GetPassword(sm, "d02")
-// 	assert.Nil(err)
-// 	assert.Equal(tpw2, pw1)
-
-// 	tpw3, err := cmd.GetPassword(sm, "d01")
-// 	assert.Nil(err)
-// 	assert.Equal(tpw3, pw2)
-// }
-
-// func Test_AddPwNotExistingTenant(t *testing.T) {
-// 	assert := assert.New(t)
-// 	config := getTestConfig(2, 3)
-
-// 	config.Secret, err = config.AddSecret("D04", []byte(pw1))
-// 	assert.NotNil(err)
-// }

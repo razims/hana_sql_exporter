@@ -15,13 +15,11 @@
 package cmd
 
 import (
-	crypt "crypto/rand"
+	"crypto/rand"
 	"fmt"
 	"io"
-	"math/rand"
+	"os"
 	"strings"
-	"syscall"
-	"time"
 
 	"github.com/pkg/errors"
 	"github.com/razims/hana_sql_exporter/internal"
@@ -29,7 +27,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 	"golang.org/x/crypto/nacl/secretbox"
-	"golang.org/x/crypto/ssh/terminal"
+	"golang.org/x/term"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -61,16 +59,15 @@ func init() {
 	RootCmd.AddCommand(pwCmd)
 
 	pwCmd.PersistentFlags().StringP("tenant", "t", "", "name(s) of tenant(s) separated by comma")
-	pwCmd.MarkPersistentFlagRequired("tenant")
+	cobra.CheckErr(pwCmd.MarkPersistentFlagRequired("tenant"))
 }
 
 // SetPw - save password(s) of tenant(s) database user to the config file
 func (config *Config) SetPw(cmd *cobra.Command) error {
 
 	fmt.Print("Password: ")
-	// syscall.Stdin is not 0 on windows
-	pw, err := terminal.ReadPassword(int(syscall.Stdin))
-	// pw, err := terminal.ReadPassword(0)
+	// os.Stdin.Fd() is portable; syscall.Stdin is not an int on windows
+	pw, err := term.ReadPassword(int(os.Stdin.Fd()))
 	if err != nil {
 		return errors.Wrap(err, "setPw(ReadPassword)")
 	}
@@ -136,7 +133,7 @@ func (config *Config) AddSecret(tenants string, pw []byte) ([]byte, error) {
 
 		// check, if cmd line tenant exists in configfile
 		tInfo := config.FindTenant(low(tenant))
-		if "" == tInfo.Name {
+		if tInfo.Name == "" {
 			log.WithFields(log.Fields{
 				"tenant": low(tenant),
 			}).Error("missing tenant")
@@ -148,7 +145,7 @@ func (config *Config) AddSecret(tenants string, pw []byte) ([]byte, error) {
 	}
 
 	// write pw information back to the config file
-	newSecret, err := proto.Marshal(&secret)
+	newSecret, err := proto.Marshal(secret)
 	if err != nil {
 		return nil, errors.Wrap(err, "AddSecret(Marshal)")
 	}
@@ -170,7 +167,6 @@ func (config *Config) FindTenant(cmpTenant string) TenantInfo {
 func GetSecretKey() ([]byte, error) {
 
 	key := make([]byte, 32)
-	rand.Seed(time.Now().UnixNano())
 	if _, err := rand.Read(key); err != nil {
 		return nil, errors.Wrap(err, "GetSecretKey(rand.Read)")
 	}
@@ -185,7 +181,7 @@ func PwEncrypt(bytePw, byteSecret []byte) ([]byte, error) {
 	copy(secretKey[:], byteSecret)
 
 	var nonce [24]byte
-	if _, err := io.ReadFull(crypt.Reader, nonce[:]); err != nil {
+	if _, err := io.ReadFull(rand.Reader, nonce[:]); err != nil {
 		return nil, errors.Wrap(err, "PwEncrypt(ReadFull)")
 	}
 
@@ -209,22 +205,22 @@ func PwDecrypt(encrypted, byteSecret []byte) (string, error) {
 }
 
 // GetSecretMap - unmarshal secret bytes
-func (config *Config) GetSecretMap() (internal.Secret, error) {
+func (config *Config) GetSecretMap() (*internal.Secret, error) {
 
 	if config.Secret == nil {
-		return internal.Secret{}, nil
+		return &internal.Secret{}, nil
 	}
 
 	// unmarshal secret byte array
-	var secret internal.Secret
-	if err := proto.Unmarshal(config.Secret, &secret); err != nil {
-		return internal.Secret{}, errors.Wrap(err, "GetSecretMap(Unmarshal)")
+	secret := &internal.Secret{}
+	if err := proto.Unmarshal(config.Secret, secret); err != nil {
+		return nil, errors.Wrap(err, "GetSecretMap(Unmarshal)")
 	}
 	return secret, nil
 }
 
 // GetPassword - decrypt password
-func GetPassword(secret internal.Secret, tenant string) (string, error) {
+func GetPassword(secret *internal.Secret, tenant string) (string, error) {
 
 	// get encrypted tenant pw
 	if _, ok := secret.Name[low(tenant)]; !ok {
