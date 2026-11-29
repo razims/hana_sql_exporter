@@ -139,6 +139,7 @@ func runWeb(ctx context.Context, o *rootOptions, w *webOptions) error {
 		}
 		return err
 	case <-ctx.Done():
+		stop() // a second signal now terminates immediately
 		o.logger.Info("shutting down")
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), w.timeout+5*time.Second)
 		defer cancel()

@@ -25,6 +25,7 @@ type fakeHANA struct {
 	usage         string
 	schemas       []string
 	effectiveErr  error // simulates EFFECTIVE_PRIVILEGES being unusable
+	grantedErr    error // simulates GRANTED_PRIVILEGES failing as well
 	usageErr      error
 	metric        fakedb.Handler
 	metricQueries atomic.Int64
@@ -46,6 +47,9 @@ func (f *fakeHANA) handle(query string, args []driver.NamedValue) fakedb.Result 
 	case effectiveSchemasQuery, grantedSchemasQuery:
 		if query == effectiveSchemasQuery && f.effectiveErr != nil {
 			return fakedb.Result{Err: f.effectiveErr}
+		}
+		if query == grantedSchemasQuery && f.grantedErr != nil {
+			return fakedb.Result{Err: f.grantedErr}
 		}
 		res := fakedb.Result{Columns: oneString}
 		for _, s := range f.schemas {
@@ -555,4 +559,106 @@ func TestProbeDoesNotTouchMetrics(t *testing.T) {
 	}
 	_, body := env.scrape(t, nil)
 	assertContains(t, body, `hana_sql_exporter_query_errors_total{metric="hdb_bad",reason="query",tenant="d01"} 1`)
+}
+
+// Review finding: a failed schema discovery was cached for the discovery
+// interval and silently skipped every metric with a schemafilter. It is now
+// reported as a failed query and retried on the next scrape.
+func TestSchemaDiscoveryFailureIsReportedAndRetried(t *testing.T) {
+	cfg := &config.Config{
+		Tenants: []config.Tenant{tenantCfg("d01")},
+		Metrics: []config.Metric{
+			{Name: "hdb_jobs", Help: "h", MetricType: "gauge", SchemaFilter: []string{"SAPABAP1"}, SQL: "select 1 from <SCHEMA>.tbtco"},
+			metric("hdb_sys", "select 1 from <SCHEMA>.m_table_locks"),
+		},
+	}
+	h := &fakeHANA{
+		usage: "TEST", schemas: []string{"SAPABAP1"},
+		effectiveErr: errors.New("timeout"), grantedErr: errors.New("timeout"),
+		metric: rows([]fakedb.Column{intCol("V")}, []driver.Value{int64(1)}),
+	}
+	env := newEnv(t, cfg, map[string]*fakeHANA{"d01": h}, Options{})
+
+	_, body := env.scrape(t, nil)
+	assertContains(t, body,
+		`hana_sql_exporter_tenant_up{tenant="d01"} 1`,
+		`hdb_sys{tenant="d01",usage="TEST"} 1`,
+		`hana_sql_exporter_query_success{metric="hdb_jobs",tenant="d01"} 0`,
+		`hana_sql_exporter_query_errors_total{metric="hdb_jobs",reason="schema",tenant="d01"} 1`,
+	)
+
+	h.effectiveErr, h.grantedErr = nil, nil // HANA recovers; no 10-minute wait
+	_, body = env.scrape(t, nil)
+	assertContains(t, body, `hdb_jobs{tenant="d01",usage="TEST"} 1`)
+}
+
+// Review finding: check --connect did not run the cross-tenant label check,
+// so it could pass while a scrape fails.
+func TestProbeReportsDivergingLabelNames(t *testing.T) {
+	cfg := &config.Config{
+		Tenants: []config.Tenant{tenantCfg("d01"), tenantCfg("d02")},
+		Metrics: []config.Metric{metric("hdb_x", "select v, port from t")},
+	}
+	env := newEnv(t, cfg, map[string]*fakeHANA{
+		"d01": {metric: rows([]fakedb.Column{intCol("V"), strCol("PORT")}, []driver.Value{int64(1), "1"})},
+		"d02": {metric: rows([]fakedb.Column{intCol("V"), strCol("HOST")}, []driver.Value{int64(1), "h"})},
+	}, Options{})
+
+	rep := env.e.Probe(context.Background())
+	var failed int
+	for _, q := range rep.Queries {
+		if q.Err != nil && q.Reason == ReasonLabels {
+			failed++
+		}
+	}
+	if failed != 1 {
+		t.Fatalf("queries failing with reason labels = %d, want 1; report: %+v", failed, rep.Queries)
+	}
+}
+
+// Review finding: a scrape waiting for another scrape's connect ignored its
+// own deadline.
+func TestWaitingForConnectHonoursContext(t *testing.T) {
+	release := make(chan struct{})
+	opts := Options{Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), Open: func(*config.Tenant, Options) (*sql.DB, error) {
+		h := &fakeHANA{usage: "TEST"}
+		return fakedb.OpenWithPing(h.handle, func() error { <-release; return nil }), nil
+	}}
+	opts.setDefaults()
+	tn := newTenant(&config.Tenant{Name: "d01"}, opts)
+	t.Cleanup(func() { _ = tn.close() })
+
+	first := make(chan struct{})
+	go func() { _, _, _ = tn.ready(context.Background()); close(first) }() // blocks in ping
+	time.Sleep(50 * time.Millisecond)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, _, err := tn.ready(ctx)
+	if err == nil || time.Since(start) > 2*time.Second {
+		t.Fatalf("second ready() = %v after %v, want a context error near the deadline", err, time.Since(start))
+	}
+	close(release)
+	<-first
+}
+
+func TestClosedExporterDoesNotReconnect(t *testing.T) {
+	cfg := &config.Config{
+		Tenants: []config.Tenant{tenantCfg("d01")},
+		Metrics: []config.Metric{metric("hdb_one", "select 1 from dummy")},
+	}
+	var opens atomic.Int64
+	env := newEnv(t, cfg, nil, Options{Open: func(*config.Tenant, Options) (*sql.DB, error) {
+		opens.Add(1)
+		h := &fakeHANA{usage: "TEST", metric: rows([]fakedb.Column{intCol("V")}, []driver.Value{int64(1)})}
+		return fakedb.Open(h.handle), nil
+	}})
+	if err := env.e.Close(); err != nil {
+		t.Fatal(err)
+	}
+	rep := env.e.Probe(context.Background()) // e.g. a WarmUp still running at shutdown
+	if rep.Tenants[0].Up || !errors.Is(rep.Tenants[0].Err, errClosed) || opens.Load() != 0 {
+		t.Fatalf("after Close: tenant %+v, opens %d; want down with errClosed and no reconnect", rep.Tenants[0], opens.Load())
+	}
 }

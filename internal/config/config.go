@@ -148,6 +148,7 @@ func (c *Config) Validate() error {
 	}
 
 	tenantNames := map[string]bool{}
+	derivedEnv := map[string]string{} // derived password variable -> tenant
 	for i := range c.Tenants {
 		t := &c.Tenants[i]
 		for _, err := range t.validate() {
@@ -158,6 +159,15 @@ func (c *Config) Validate() error {
 			errs = append(errs, fmt.Errorf("tenant[%d] %q: duplicate tenant name", i, t.Name))
 		}
 		tenantNames[key] = true
+		// Distinct names like "d-01" and "d_01" derive the same variable;
+		// sharing a password must be explicit (password_env).
+		if t.Name != "" && t.PasswordFile == "" && t.PasswordEnv == "" {
+			env := t.PasswordEnvName()
+			if other, dup := derivedEnv[env]; dup {
+				errs = append(errs, fmt.Errorf("tenant[%d] %q: derived password variable %s collides with tenant %q; set password_env or password_file", i, t.Name, env, other))
+			}
+			derivedEnv[env] = t.Name
+		}
 	}
 
 	metricNames := map[string]bool{}
@@ -176,8 +186,17 @@ func (c *Config) Validate() error {
 
 func (t *Tenant) validate() []error {
 	var errs []error
-	if strings.TrimSpace(t.Name) == "" {
+	switch {
+	case strings.TrimSpace(t.Name) == "":
 		errs = append(errs, errors.New("name is required"))
+	case strings.TrimSpace(t.Name) != t.Name:
+		errs = append(errs, errors.New("name must not have leading or trailing spaces"))
+	}
+	if hasBlank(t.Tags) {
+		errs = append(errs, errors.New("tags must not contain empty entries"))
+	}
+	if hasBlank(t.Schemas) {
+		errs = append(errs, errors.New("schemas must not contain empty entries"))
 	}
 	if t.User == "" {
 		errs = append(errs, errors.New("user is required"))
@@ -212,12 +231,27 @@ func (m *Metric) validate() []error {
 	if t := strings.ToLower(strings.TrimSpace(m.MetricType)); t != TypeGauge && t != TypeCounter {
 		errs = append(errs, fmt.Errorf("metrictype %q must be %q or %q", m.MetricType, TypeGauge, TypeCounter))
 	}
+	if hasBlank(m.TagFilter) {
+		errs = append(errs, errors.New("tagfilter must not contain empty entries"))
+	}
+	if hasBlank(m.SchemaFilter) {
+		errs = append(errs, errors.New("schemafilter must not contain empty entries"))
+	}
 	if strings.TrimSpace(m.SQL) == "" {
 		errs = append(errs, errors.New("sql is required"))
 	} else if !IsQuery(m.SQL) {
 		errs = append(errs, errors.New("sql must be a SELECT or WITH query"))
 	}
 	return errs
+}
+
+func hasBlank(values []string) bool {
+	for _, v := range values {
+		if strings.TrimSpace(v) == "" {
+			return true
+		}
+	}
+	return false
 }
 
 // reservedPrefixes are used by the exporter's own, Go runtime, process and

@@ -97,3 +97,30 @@ func TestOpenHDB(t *testing.T) {
 	}
 	_ = db.Close()
 }
+
+func TestPasswordRefresher(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "pw")
+	if err := os.WriteFile(file, []byte("old\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	refresh := passwordRefresher(&config.Tenant{Name: "d01", PasswordFile: file}, "old")
+
+	if pw, ok := refresh(); ok {
+		t.Fatalf("unchanged password reported as refreshed (%q)", pw)
+	}
+	if err := os.WriteFile(file, []byte("rotated\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if pw, ok := refresh(); !ok || pw != "rotated" {
+		t.Fatalf("refresh() = %q, %v; want rotated, true", pw, ok)
+	}
+	if _, ok := refresh(); ok {
+		t.Fatal("same rotated password reported as refreshed twice")
+	}
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := refresh(); ok {
+		t.Fatal("unreadable password file reported as refreshed")
+	}
+}

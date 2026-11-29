@@ -28,6 +28,9 @@ non-zero if anything fails.`,
   hana_sql_exporter check --config hana_sql_exporter.toml --connect`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if timeout <= 0 {
+				return errors.New("--timeout must be positive")
+			}
 			cfg, err := config.Load(o.configFile)
 			if err != nil {
 				return err

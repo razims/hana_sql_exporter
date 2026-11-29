@@ -97,6 +97,7 @@ const (
 	ReasonLabels    = "labels"
 	ReasonDuplicate = "duplicate"
 	ReasonRowLimit  = "row_limit"
+	ReasonSchema    = "schema"
 )
 
 var (
@@ -193,10 +194,12 @@ type QueryResult struct {
 	Duration   time.Duration
 	Reason     string // set when Err is set
 	Err        error
+
+	metrics []prometheus.Metric // built from Samples by buildMetrics
 }
 
 func (r *QueryResult) fail(reason string, err error) {
-	r.Reason, r.Err, r.Samples = reason, err, nil
+	r.Reason, r.Err, r.Samples, r.metrics = reason, err, nil, nil
 }
 
 // Report is the outcome of one collection.
@@ -257,11 +260,19 @@ func (e *Exporter) collect(ctx context.Context) Report {
 
 			// Filter before scheduling: only eligible queries cost anything.
 			var jobs []job
+			var failed []QueryResult
 			for _, m := range e.metrics {
 				if !m.AppliesTo(t.cfg) {
 					continue
 				}
 				schema, ok := resolveSchema(m.SchemaFilter, info.schemas)
+				if !ok && info.schemaErr != nil {
+					// Not a filter decision: the schemas are unknown.
+					skipped := QueryResult{Metric: m.Name, Tenant: t.cfg.Name}
+					skipped.fail(ReasonSchema, info.schemaErr)
+					failed = append(failed, skipped)
+					continue
+				}
 				if !ok {
 					t.logger.Debug("skipping metric: tenant cannot read any schema of its schemafilter",
 						"metric", m.Name, "schemafilter", m.SchemaFilter)
@@ -270,7 +281,7 @@ func (e *Exporter) collect(ctx context.Context) Report {
 				jobs = append(jobs, job{metric: m, schema: schema})
 			}
 
-			results := make([]QueryResult, len(jobs))
+			results := make([]QueryResult, len(jobs), len(jobs)+len(failed))
 			next := make(chan int, len(jobs))
 			for j := range jobs {
 				next <- j
@@ -285,7 +296,7 @@ func (e *Exporter) collect(ctx context.Context) Report {
 				})
 			}
 			workers.Wait()
-			perTenant[i] = results
+			perTenant[i] = append(results, failed...)
 		})
 	}
 	wg.Wait()
@@ -293,7 +304,48 @@ func (e *Exporter) collect(ctx context.Context) Report {
 	for _, results := range perTenant {
 		rep.Queries = append(rep.Queries, results...)
 	}
+	e.buildMetrics(&rep)
 	return rep
+}
+
+// buildMetrics turns the samples of successful queries into Prometheus
+// metrics. Problems that only show up across tenants (diverging label names)
+// or in metric construction fail the affected query. Running this during
+// collection lets Probe (the check command) report exactly what a scrape
+// would export.
+func (e *Exporter) buildMetrics(rep *Report) {
+	familyLabels := map[string][]string{}
+	for i := range rep.Queries {
+		q := &rep.Queries[i]
+		if q.Err != nil {
+			continue
+		}
+		m := e.metricByName[q.Metric]
+		if prev, ok := familyLabels[q.Metric]; ok && !slices.Equal(prev, q.LabelNames) {
+			q.fail(ReasonLabels, fmt.Errorf("label names %v differ from %v returned by another tenant", q.LabelNames, prev))
+			continue
+		}
+		valueType := prometheus.GaugeValue
+		if m.IsCounter() {
+			valueType = prometheus.CounterValue
+		}
+		desc := prometheus.NewDesc(m.Name, m.Help, q.LabelNames, nil)
+		metrics := make([]prometheus.Metric, 0, len(q.Samples))
+		var err error
+		for _, s := range q.Samples {
+			var pm prometheus.Metric
+			if pm, err = prometheus.NewConstMetric(desc, valueType, s.Value, s.LabelValues...); err != nil {
+				break
+			}
+			metrics = append(metrics, pm)
+		}
+		if err != nil {
+			q.fail(ReasonLabels, err)
+			continue
+		}
+		familyLabels[q.Metric] = q.LabelNames
+		q.metrics = metrics
+	}
 }
 
 func (e *Exporter) runQuery(ctx context.Context, t *tenant, db *sql.DB, info tenantInfo, j job) (r QueryResult) {
@@ -451,11 +503,10 @@ func (e *Exporter) emit(ch chan<- prometheus.Metric, rep Report) {
 		ch <- prometheus.MustNewConstMetric(tenantUpDesc, prometheus.GaugeValue, up, ts.Name)
 	}
 
-	familyLabels := map[string][]string{}
 	for i := range rep.Queries {
 		q := &rep.Queries[i]
-		if q.Err == nil {
-			e.emitSamples(ch, q, familyLabels)
+		for _, pm := range q.metrics {
+			ch <- pm
 		}
 
 		success := 1.0
@@ -474,35 +525,6 @@ func (e *Exporter) emit(ch chan<- prometheus.Metric, rep Report) {
 			ch <- prometheus.MustNewConstMetric(queryLastSuccessDesc, prometheus.GaugeValue,
 				float64(last.UnixNano())/1e9, q.Metric, q.Tenant)
 		}
-	}
-}
-
-// emitSamples sends the samples of a successful query. Problems that only
-// show up across tenants (diverging label names) or in metric construction
-// mark the query as failed instead of breaking the scrape.
-func (e *Exporter) emitSamples(ch chan<- prometheus.Metric, q *QueryResult, familyLabels map[string][]string) {
-	m := e.metricByName[q.Metric]
-	if prev, ok := familyLabels[q.Metric]; ok && !slices.Equal(prev, q.LabelNames) {
-		q.fail(ReasonLabels, fmt.Errorf("label names %v differ from %v returned by another tenant", q.LabelNames, prev))
-		return
-	}
-	valueType := prometheus.GaugeValue
-	if m.IsCounter() {
-		valueType = prometheus.CounterValue
-	}
-	desc := prometheus.NewDesc(m.Name, m.Help, q.LabelNames, nil)
-	metrics := make([]prometheus.Metric, 0, len(q.Samples))
-	for _, s := range q.Samples {
-		pm, err := prometheus.NewConstMetric(desc, valueType, s.Value, s.LabelValues...)
-		if err != nil {
-			q.fail(ReasonLabels, err)
-			return
-		}
-		metrics = append(metrics, pm)
-	}
-	familyLabels[q.Metric] = q.LabelNames
-	for _, pm := range metrics {
-		ch <- pm
 	}
 }
 

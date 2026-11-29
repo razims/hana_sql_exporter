@@ -100,6 +100,17 @@ func TestValidate(t *testing.T) {
 		{name: "duplicate tenant (case-insensitive)", mutate: func(c *Config) {
 			c.Tenants = append(c.Tenants, Tenant{Name: "D01", ConnStr: "h:2", User: "u"})
 		}, wantErr: "duplicate tenant name"},
+		{name: "tenant name with spaces", mutate: func(c *Config) { c.Tenants[0].Name = " d01" }, wantErr: "leading or trailing spaces"},
+		{name: "empty tag", mutate: func(c *Config) { c.Tenants[0].Tags = []string{"abap", ""} }, wantErr: "tags must not contain empty"},
+		{name: "empty schema", mutate: func(c *Config) { c.Tenants[0].Schemas = []string{" "} }, wantErr: "schemas must not contain empty"},
+		{name: "empty tagfilter entry", mutate: func(c *Config) { c.Metrics[0].TagFilter = []string{""} }, wantErr: "tagfilter must not contain empty"},
+		{name: "empty schemafilter entry", mutate: func(c *Config) { c.Metrics[0].SchemaFilter = []string{""} }, wantErr: "schemafilter must not contain empty"},
+		{name: "colliding derived password variables", mutate: func(c *Config) {
+			c.Tenants = []Tenant{{Name: "d-01", ConnStr: "h:1", User: "u"}, {Name: "d_01", ConnStr: "h:2", User: "u"}}
+		}, wantErr: "collides with tenant"},
+		{name: "shared password via explicit password_env is allowed", mutate: func(c *Config) {
+			c.Tenants = []Tenant{{Name: "d-01", ConnStr: "h:1", User: "u", PasswordEnv: "PW"}, {Name: "d_01", ConnStr: "h:2", User: "u", PasswordEnv: "PW"}}
+		}},
 		{name: "both password sources", mutate: func(c *Config) {
 			c.Tenants[0].PasswordFile, c.Tenants[0].PasswordEnv = "/f", "E"
 		}, wantErr: "mutually exclusive"},

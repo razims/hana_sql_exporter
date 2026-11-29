@@ -5,6 +5,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -76,6 +77,12 @@ func TestCheckConnectReportsDownTenant(t *testing.T) {
 	}
 }
 
+func TestCheckRejectsNonPositiveTimeout(t *testing.T) {
+	if _, err := run(t, "check", "--connect", "--timeout", "0s", "--config", writeConfig(t, testConfig)); err == nil {
+		t.Fatal("check accepted --timeout 0s")
+	}
+}
+
 func TestInvalidLogFlags(t *testing.T) {
 	cfg := writeConfig(t, testConfig)
 	if _, err := run(t, "check", "--config", cfg, "--log.level", "loud"); err == nil {
@@ -131,13 +138,24 @@ func TestMux(t *testing.T) {
 	}
 }
 
+func freeAddr(t *testing.T) string {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	return l.Addr().String()
+}
+
 func TestRunWebShutsDownGracefully(t *testing.T) {
 	o := &rootOptions{
 		configFile: writeConfig(t, testConfig),
 		logger:     slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
+	addr := freeAddr(t)
 	w := &webOptions{
-		listenAddresses: []string{"127.0.0.1:0"},
+		listenAddresses: []string{addr},
 		telemetryPath:   "/metrics",
 		timeout:         time.Second,
 		maxConcurrency:  1,
@@ -148,7 +166,20 @@ func TestRunWebShutsDownGracefully(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- runWeb(ctx, o, w) }()
 
-	time.Sleep(200 * time.Millisecond)
+	// The server must actually serve before it is shut down.
+	var served bool
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		resp, err := http.Get("http://" + addr + "/metrics")
+		if err == nil {
+			body, _ := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			served = resp.StatusCode == http.StatusOK && strings.Contains(string(body), `hana_sql_exporter_tenant_up{tenant="d01"} 0`)
+			break
+		}
+	}
+	if !served {
+		t.Fatal("exporter did not serve /metrics before shutdown")
+	}
 	cancel()
 	select {
 	case err := <-done:

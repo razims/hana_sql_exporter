@@ -43,6 +43,10 @@ func toFloat(v any) (float64, error) {
 		return float64(x), nil
 	case int:
 		return float64(x), nil
+	case uint:
+		return float64(x), nil
+	case uint16:
+		return float64(x), nil
 	case uint64:
 		return float64(x), nil
 	case uint32:
@@ -120,7 +124,7 @@ func toLabel(v any) (string, error) {
 		s = string(x)
 	case int64:
 		s = strconv.FormatInt(x, 10)
-	case int32, int16, int8, int, uint64, uint32, uint8:
+	case int32, int16, int8, int, uint, uint64, uint32, uint16, uint8:
 		s = fmt.Sprint(x)
 	case float64:
 		s = strconv.FormatFloat(x, 'f', -1, 64)

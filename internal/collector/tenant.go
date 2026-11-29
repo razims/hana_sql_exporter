@@ -23,10 +23,16 @@ import (
 // expected to have connected yet.
 type OpenFunc func(t *config.Tenant, opts Options) (*sql.DB, error)
 
+// errClosed is returned for tenants used after Exporter.Close.
+var errClosed = errors.New("exporter is closed")
+
 // tenantInfo is discovered from the database and refreshed periodically.
 type tenantInfo struct {
 	usage   string
 	schemas []string // readable schemas, catalog spelling
+	// schemaErr is set when schema discovery failed and no earlier result
+	// is available; metrics that need a schema then fail visibly.
+	schemaErr error
 }
 
 // tenant holds the connection state of one configured tenant. Tenants are
@@ -38,10 +44,14 @@ type tenant struct {
 	logger *slog.Logger
 	sem    chan struct{} // bounds concurrent queries against this tenant
 
-	mu       sync.Mutex
+	// lock is a context-aware mutex (capacity 1) guarding the fields below,
+	// so a scrape waiting for another scrape's connect gives up at its own
+	// deadline.
+	lock     chan struct{}
 	db       *sql.DB
 	info     *tenantInfo
 	infoTime time.Time
+	closed   bool
 }
 
 func newTenant(cfg *config.Tenant, opts Options) *tenant {
@@ -50,14 +60,22 @@ func newTenant(cfg *config.Tenant, opts Options) *tenant {
 		opts:   opts,
 		logger: opts.Logger.With("tenant", cfg.Name),
 		sem:    make(chan struct{}, opts.MaxConcurrency),
+		lock:   make(chan struct{}, 1),
 	}
 }
 
 // ready returns a usable pool and the tenant info, connecting, pinging and
 // (re)discovering as needed. An error means the tenant is down.
 func (t *tenant) ready(ctx context.Context) (*sql.DB, tenantInfo, error) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
+	select {
+	case t.lock <- struct{}{}:
+		defer func() { <-t.lock }()
+	case <-ctx.Done():
+		return nil, tenantInfo{}, fmt.Errorf("waiting for a concurrent connect: %w", ctx.Err())
+	}
+	if t.closed {
+		return nil, tenantInfo{}, errClosed
+	}
 
 	if t.db == nil {
 		db, err := t.opts.Open(t.cfg, t.opts)
@@ -72,13 +90,21 @@ func (t *tenant) ready(ctx context.Context) (*sql.DB, tenantInfo, error) {
 
 	if t.info == nil || t.opts.now().Sub(t.infoTime) >= t.opts.DiscoveryInterval {
 		info, err := t.discover(ctx)
-		if err != nil {
-			if t.info == nil {
-				return nil, tenantInfo{}, fmt.Errorf("discover: %w", err)
-			}
+		switch {
+		case err != nil && t.info == nil:
+			return nil, tenantInfo{}, fmt.Errorf("discover: %w", err)
+		case err != nil:
+			// infoTime is unchanged, so discovery is retried next scrape.
 			t.logger.Warn("refreshing tenant info failed; keeping previous info", "err", err)
-		} else {
-			t.info, t.infoTime = &info, t.opts.now()
+		default:
+			t.infoTime = t.opts.now()
+			if info.schemaErr != nil {
+				t.infoTime = time.Time{} // retry discovery on the next scrape
+				if t.info != nil && t.info.schemaErr == nil {
+					info.schemas, info.schemaErr = t.info.schemas, nil // keep the last good result
+				}
+			}
+			t.info = &info
 		}
 	}
 	return t.db, *t.info, nil
@@ -97,7 +123,8 @@ const (
 )
 
 // discover reads the tenant usage and the schemas the user can read. A
-// failing schema discovery is not fatal: the tenant then only uses SYS.
+// failing schema discovery is not fatal: it is recorded in schemaErr and
+// retried on the next scrape, while metrics on SYS keep working.
 func (t *tenant) discover(ctx context.Context) (tenantInfo, error) {
 	var info tenantInfo
 	var usage sql.NullString
@@ -112,7 +139,8 @@ func (t *tenant) discover(ctx context.Context) (tenantInfo, error) {
 	}
 	schemas, err := t.discoverSchemas(ctx)
 	if err != nil {
-		t.logger.Warn("schema discovery failed; only SYS will be used (set tenant schemas explicitly to avoid this)", "err", err)
+		t.logger.Warn("schema discovery failed; retrying on the next scrape (set tenant schemas explicitly to skip discovery)", "err", err)
+		info.schemaErr = fmt.Errorf("schema discovery failed: %w", err)
 	}
 	info.schemas = schemas
 	return info, nil
@@ -161,8 +189,9 @@ func (t *tenant) acquire(ctx context.Context) error {
 func (t *tenant) release() { <-t.sem }
 
 func (t *tenant) close() error {
-	t.mu.Lock()
-	defer t.mu.Unlock()
+	t.lock <- struct{}{}
+	defer func() { <-t.lock }()
+	t.closed = true
 	if t.db == nil {
 		return nil
 	}
@@ -185,17 +214,7 @@ func OpenHDB(t *config.Tenant, opts Options) (*sql.DB, error) {
 	cc.DatabaseName = t.DatabaseName
 	cc.Username = t.User
 	cc.Password = password
-	var mu sync.Mutex // go-hdb may call RefreshPassword concurrently
-	cc.RefreshPassword = func() (string, bool) {
-		pw, err := t.Password()
-		mu.Lock()
-		defer mu.Unlock()
-		if err != nil || pw == password {
-			return "", false
-		}
-		password = pw
-		return pw, true
-	}
+	cc.RefreshPassword = passwordRefresher(t, password)
 	cc.ApplicationName = "hana_sql_exporter"
 	cc.DialTimeout = opts.Timeout
 	cc.ReadTimeout = opts.Timeout
@@ -224,6 +243,23 @@ func OpenHDB(t *config.Tenant, opts Options) (*sql.DB, error) {
 
 // tlsConfig builds the client TLS configuration. The server name defaults to
 // the host of connStr, as go-hdb does not derive it.
+// passwordRefresher returns go-hdb's RefreshPassword callback: after an
+// authentication failure it re-reads the password and reports whether it
+// changed. go-hdb may call it concurrently.
+func passwordRefresher(t *config.Tenant, current string) func() (string, bool) {
+	var mu sync.Mutex
+	return func() (string, bool) {
+		pw, err := t.Password()
+		mu.Lock()
+		defer mu.Unlock()
+		if err != nil || pw == current {
+			return "", false
+		}
+		current = pw
+		return pw, true
+	}
+}
+
 func tlsConfig(c *config.TLS, connStr string) (*tls.Config, error) {
 	serverName := c.ServerName
 	if serverName == "" {
