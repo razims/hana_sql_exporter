@@ -1,141 +1,208 @@
-# Configfile example
+# Example configuration for hana_sql_exporter.
+#
+# Validate it with:   hana_sql_exporter check --config hana_sql_exporter.toml
+# Test it live with:  hana_sql_exporter check --config hana_sql_exporter.toml --connect
+#
+# Passwords never go into this file. Each tenant reads its password from
+#   password_file  a file, e.g. a mounted Kubernetes Secret (re-read when
+#                  authentication fails, so rotations need no restart), or
+#   password_env   an environment variable,
+# or, if neither is set, from HANA_SQL_EXPORTER_PASSWORD_<NAME>
+# (tenant name upper-cased, other characters replaced by "_").
 
-[[Tenants]]
-  Name = "d01"
-  Tags = ["abap"]
-  ConnStr = "host1.example.com:31041"
-  User = "hanauser1"
+[[tenants]]
+  name = "d01"
+  tags = ["abap", "erp"]
+  connstr = "host1.example.com:31041"
+  user = "monitor"
+  password_file = "/etc/hana_sql_exporter/secrets/d01"
+  # Encrypt the connection (required for SAP HANA Cloud):
+  # [tenants.tls]
+  #   enabled = true
+  #   server_name = "host1.example.com"    # defaults to the connstr host
+  #   ca_file = "/etc/ssl/certs/hana-ca.pem" # defaults to the system CA pool
 
-[[Tenants]]
-  Name = "d02"
-  Tags = []
-  ConnStr = "host2.example.com:31044"
-  User = "hanauser2"
+[[tenants]]
+  name = "d02"
+  tags = []
+  # Connect via the system database's SQL port and route to the tenant, so
+  # the tenant's own SQL port does not need to be known:
+  connstr = "host2.example.com:31013"
+  database_name = "D02"
+  user = "monitor"
+  # no password_file / password_env: read from HANA_SQL_EXPORTER_PASSWORD_D02
+  # Schemas are discovered from the user's privileges. List them explicitly
+  # (catalog spelling, usually upper case) to skip discovery:
+  # schemas = ["SAPHANADB"]
 
-[[Metrics]]
-  Name = "hdb_backup_status"
-  Help = "Status of last hana backup."
-  MetricType = "gauge"
-  TagFilter = []
-  SchemaFilter = ["sys"]
-  SQL = "select (case when state_name = 'successful' then 0 when state_name = 'running' then 1 else -1 end), entry_type_name as type from <SCHEMA>.m_backup_catalog where entry_id in (select max(entry_id) from m_backup_catalog group by entry_type_name)"
+[[tenants]]
+  name = "sys"
+  tags = ["systemdb"]
+  connstr = "host2.example.com:31013"
+  user = "monitor"
+  password_env = "HANA_SYSTEMDB_PASSWORD"
 
-[[Metrics]]
-  Name = "hdb_replication_status"
-  Help = "Status of system replication."
-  MetricType = "gauge"
-  TagFilter = []
-  SchemaFilter = ["sys"]
-  SQL = "select top 1 (case when replication_status = 'active' then 1 when replication_status = 'error' then -1 else 0 end) from <SCHEMA>.m_service_replication"
+# Every metric: the first column is the numeric sample value, every further
+# column becomes a label named after the (lower-cased) column. Label values are
+# exported as returned by HANA. The labels "tenant" and "usage" are added
+# automatically; a query must not return columns with these names.
+#
+# <SCHEMA> is replaced by the first schema of schemafilter the tenant can read
+# (SYS if schemafilter is empty). Tenants that can read none are skipped.
 
-[[Metrics]]
-  Name = "hdb_table_locks"
-  Help = "Hana table locks."
-  MetricType = "gauge"
-  TagFilter = []
-  SchemaFilter = ["sys"]
-  SQL = "select count(*) from <SCHEMA>.m_table_locks"
+[[metrics]]
+  name = "hdb_backup_status"
+  help = "Status of the latest backup per type: 0 successful, 1 running, -1 other."
+  metrictype = "gauge"
+  sql = """
+    select (case when state_name = 'successful' then 0 when state_name = 'running' then 1 else -1 end) as status,
+           entry_type_name as type
+      from <SCHEMA>.m_backup_catalog
+     where entry_id in (select max(entry_id) from <SCHEMA>.m_backup_catalog group by entry_type_name)"""
 
-[[Metrics]]
-  Name = "hdb_blocked_transactions"
-  Help = "Hana blocked transactions."
-  MetricType = "gauge"
-  TagFilter = []
-  SchemaFilter = ["sys"]
-  SQL = "select count(*) from <SCHEMA>.m_blocked_transactions"
+[[metrics]]
+  name = "hdb_oldest_backup_days"
+  help = "Age in days of the oldest backup in the backup catalog."
+  metrictype = "gauge"
+  sql = "select days_between(min(sys_start_time), current_timestamp) from <SCHEMA>.m_backup_catalog"
 
-[[Metrics]]
-  Name = "hdb_allocated_rowstore_size"
-  Help = "Hana - allocated rowstore size"
-  MetricType = "gauge"
-  TagFilter = []
-  SchemaFilter = ["sys"]
-  SQL = "select allocated_size,port from <SCHEMA>.m_rs_memory where category='TABLE'"
+[[metrics]]
+  name = "hdb_last_backup_age_seconds"
+  help = "Seconds since the start of the latest successful backup, per backup type."
+  metrictype = "gauge"
+  sql = """
+    select seconds_between(max(sys_start_time), current_timestamp) as age, entry_type_name as type
+      from <SCHEMA>.m_backup_catalog
+     where state_name = 'successful'
+     group by entry_type_name"""
 
-[[Metrics]]
-  Name = "hdb_active_connections"
-  Help = "Active Hana connections per service"
-  MetricType = "gauge"
-  TagFilter = []
-  SchemaFilter = ["sys"]
-  SQL = "select COUNT(IFNULL(C.CONNECTION_STATUS, 'IDLE')) as connections, S.service_name as service FROM <SCHEMA>.M_CONNECTIONS C inner join <SCHEMA>.M_SERVICES S on C.PORT = S.PORT WHERE C.LOGICAL_CONNECTION_ID = C.CONNECTION_ID AND C.OWN = 'FALSE' group by S.service_name"
+[[metrics]]
+  name = "hdb_disk_used_percent"
+  help = "Used share of the disk device per host and usage type, in percent."
+  metrictype = "gauge"
+  sql = "select round(used_size * 100 / total_device_size, 2), host, usage_type from <SCHEMA>.m_disks where total_device_size > 0"
 
-[[Metrics]]
-  Name = "hdb_active_status"
-  Help = "Check if hana db tenant is active"
-  MetricType = "gauge"
-  TagFilter = []
-  SchemaFilter = ["sys"]
-  SQL = "select top 1 (case when active_status = 'YES' then 1 else -1 end), database_name from <SCHEMA>.m_databases"
+[[metrics]]
+  name = "hdb_disk_used_bytes"
+  help = "Used bytes of the disk device per host and usage type."
+  metrictype = "gauge"
+  sql = "select used_size, host, usage_type from <SCHEMA>.m_disks"
 
-[[Metrics]]
-  Name = "hdb_orders_day_total"
-  Help = "SAP orders of the current day separated in types"
-  MetricType = "counter"
-  TagFilter = ["abap", "erp"]
-  SchemaFilter = ["sapabap1", "sapabap","sapewm"]
-  SQL = "select sum(1),auart from <SCHEMA>.vbak where erdat = CURRENT_UTCDATE group by auart"
+[[metrics]]
+  name = "hdb_disk_size_bytes"
+  help = "Size of the disk device in bytes per host and usage type."
+  metrictype = "gauge"
+  sql = "select total_device_size, host, usage_type from <SCHEMA>.m_disks"
 
-[[Metrics]]
-  Name = "hdb_new_orders_day_total"
-  Help = "SAP new orders of the current day separated in sales units"
-  MetricType = "counter"
-  TagFilter = ["abap", "erp"]
-  SchemaFilter = ["sapabap1", "sapabap","sapewm"]
-  SQL = "select sum(cast(netwr as double)),waerk,vkorg from <SCHEMA>.vbak where erdat = CURRENT_UTCDATE group by waerk,vkorg"
+[[metrics]]
+  name = "hdb_replication_status"
+  help = "System replication status per service: 1 active, -1 error, 0 other (syncing, initializing, unknown)."
+  metrictype = "gauge"
+  sql = """
+    select (case when replication_status = 'ACTIVE' then 1 when replication_status = 'ERROR' then -1 else 0 end) as status,
+           host, port, secondary_host
+      from <SCHEMA>.m_service_replication"""
 
-[[Metrics]]
-  Name = "hdb_smq1_hanging_queues"
-  Help = "SMQ1 - Hanging Outbound Queues"
-  MetricType = "gauge"
-  TagFilter = ["abap"]
-  SchemaFilter = ["sapabap1", "sapabap","sapewm"]
-  SQL = "select count(*) from <SCHEMA>.trfcqout where qstate not in ('READ','READY')"
+[[metrics]]
+  name = "hdb_table_locks"
+  help = "Number of table locks."
+  metrictype = "gauge"
+  sql = "select count(*) from <SCHEMA>.m_table_locks"
 
-[[Metrics]]
-  Name = "hdb_oldest_backup_days"
-  Help = "Oldest Backup found in backup_catalog."
-  MetricType = "gauge"
-  TagFilter = []
-  SchemaFilter = ["sys"]
-  Sql = "SELECT DAYS_BETWEEN(MIN(SYS_START_TIME), CURRENT_TIMESTAMP) OLDEST_BACKUP_DAYS FROM <SCHEMA>.M_BACKUP_CATALOG"
+[[metrics]]
+  name = "hdb_blocked_transactions"
+  help = "Number of blocked transactions."
+  metrictype = "gauge"
+  sql = "select count(*) from <SCHEMA>.m_blocked_transactions"
 
-[[Metrics]]
-  Name = "hdb_version"
-  Help = "Hana database version."
-  MetricType = "gauge"
-  TagFilter = []
-  SchemaFilter = ["sys"]
-  Sql = "select top 1 DAYS_BETWEEN(START_TIME, CURRENT_TIMESTAMP) as days, version from <SCHEMA>.M_DATABASE"
+[[metrics]]
+  name = "hdb_rowstore_allocated_bytes"
+  help = "Allocated row store size of tables per service."
+  metrictype = "gauge"
+  sql = "select allocated_size, host, port from <SCHEMA>.m_rs_memory where category = 'TABLE'"
 
-[[Metrics]]
-  Name = "hdb_cancelled_jobs"
-  Help = "Sap jobs with status cancelled/aborted (today)"
-  MetricType = "counter"
-  TagFilter = ["abap"]
-  SchemaFilter = ["sapabap1", "sapabap","sapewm"]
-  Sql = "select count(*) from <SCHEMA>.tbtco where enddate=current_utcdate and status='A'"
+[[metrics]]
+  name = "hdb_connections"
+  help = "External connections per host, service and status."
+  metrictype = "gauge"
+  sql = """
+    select count(*) as connections, s.host, s.service_name as service, c.connection_status as status
+      from <SCHEMA>.m_connections c
+      join <SCHEMA>.m_services s on c.host = s.host and c.port = s.port
+     where c.logical_connection_id = c.connection_id and c.own = 'FALSE'
+     group by s.host, s.service_name, c.connection_status"""
 
-[[Metrics]]
-  Name = "hdb_completed_jobs"
-  Help = "Sap jobs with status completed (today)"
-  MetricType = "counter"
-  TagFilter = ["abap"]
-  SchemaFilter = ["sapabap1", "sapabap","sapewm"]
-  Sql = "select count(*) from <SCHEMA>.tbtco where enddate=current_utcdate and status='F'"
+[[metrics]]
+  name = "hdb_info"
+  help = "Database information as labels (value is always 1)."
+  metrictype = "gauge"
+  sql = "select 1, version, system_id, host from <SCHEMA>.m_database"
 
-[[Metrics]]
-  Name = "hdb_active_jobs"
-  Help = "Sap jobs with status active"
-  MetricType = "gauge"
-  TagFilter = ["abap"]
-  SchemaFilter = ["sapabap1", "sapabap","sapewm"]
-  Sql = "select count(*) from <SCHEMA>.tbtco where status='R'"
+[[metrics]]
+  name = "hdb_uptime_days"
+  help = "Days since the database was started, labelled with its version."
+  metrictype = "gauge"
+  sql = "select days_between(start_time, current_timestamp) as days, version from <SCHEMA>.m_database"
 
-[[Metrics]]
-  Name = "hdb_ready_jobs"
-  Help = "Sap jobs with status ready"
-  MetricType = "gauge"
-  TagFilter = ["abap"]
-  SchemaFilter = ["sapabap1", "sapabap","sapewm"]
-  Sql = "select count(*) from <SCHEMA>.tbtco where status='Y'"
+[[metrics]]
+  name = "hdb_database_active"
+  help = "Whether a tenant database is active (1) or not (0), as seen from the system database."
+  metrictype = "gauge"
+  tagfilter = ["systemdb"]
+  sql = "select (case when active_status = 'YES' then 1 else 0 end), database_name from <SCHEMA>.m_databases"
+
+[[metrics]]
+  name = "hdb_orders_today"
+  help = "SAP sales orders created today (UTC) per order type."
+  metrictype = "gauge"
+  tagfilter = ["abap", "erp"]
+  schemafilter = ["sapabap1", "sapabap", "sapewm"]
+  sql = "select count(*), auart from <SCHEMA>.vbak where erdat = current_utcdate group by auart"
+
+[[metrics]]
+  name = "hdb_orders_value_today"
+  help = "Net value of SAP sales orders created today (UTC) per currency and sales organisation."
+  metrictype = "gauge"
+  tagfilter = ["abap", "erp"]
+  schemafilter = ["sapabap1", "sapabap", "sapewm"]
+  sql = "select sum(netwr), waerk, vkorg from <SCHEMA>.vbak where erdat = current_utcdate group by waerk, vkorg"
+
+[[metrics]]
+  name = "hdb_smq1_hanging_queues"
+  help = "SMQ1 outbound queues not in state READ or READY."
+  metrictype = "gauge"
+  tagfilter = ["abap"]
+  schemafilter = ["sapabap1", "sapabap", "sapewm"]
+  sql = "select count(*) from <SCHEMA>.trfcqout where qstate not in ('READ', 'READY')"
+
+[[metrics]]
+  name = "hdb_jobs_cancelled_today"
+  help = "SAP background jobs cancelled today (UTC)."
+  metrictype = "gauge"
+  tagfilter = ["abap"]
+  schemafilter = ["sapabap1", "sapabap", "sapewm"]
+  sql = "select count(*) from <SCHEMA>.tbtco where enddate = current_utcdate and status = 'A'"
+
+[[metrics]]
+  name = "hdb_jobs_finished_today"
+  help = "SAP background jobs finished today (UTC)."
+  metrictype = "gauge"
+  tagfilter = ["abap"]
+  schemafilter = ["sapabap1", "sapabap", "sapewm"]
+  sql = "select count(*) from <SCHEMA>.tbtco where enddate = current_utcdate and status = 'F'"
+
+[[metrics]]
+  name = "hdb_jobs_active"
+  help = "SAP background jobs currently running."
+  metrictype = "gauge"
+  tagfilter = ["abap"]
+  schemafilter = ["sapabap1", "sapabap", "sapewm"]
+  sql = "select count(*) from <SCHEMA>.tbtco where status = 'R'"
+
+[[metrics]]
+  name = "hdb_jobs_ready"
+  help = "SAP background jobs ready to run."
+  metrictype = "gauge"
+  tagfilter = ["abap"]
+  schemafilter = ["sapabap1", "sapabap", "sapewm"]
+  sql = "select count(*) from <SCHEMA>.tbtco where status = 'Y'"

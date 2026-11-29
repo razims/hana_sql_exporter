@@ -12,22 +12,16 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+// Command hana_sql_exporter is a Prometheus exporter for SAP HANA driven by
+// configurable SQL queries.
 package main
 
 import (
-	"github.com/razims/hana_sql_exporter/cmd"
+	"os"
 
-	log "github.com/sirupsen/logrus"
+	"github.com/razims/hana_sql_exporter/cmd"
 )
 
 func main() {
-	Formatter := new(log.TextFormatter)
-	Formatter.TimestampFormat = "02-01-2006 15:04:05"
-	log.SetFormatter(&log.TextFormatter{
-		DisableColors:   true,
-		FullTimestamp:   true,
-		TimestampFormat: "02-01-2006 15:04:05",
-	})
-
-	cmd.Execute()
+	os.Exit(cmd.Execute())
 }

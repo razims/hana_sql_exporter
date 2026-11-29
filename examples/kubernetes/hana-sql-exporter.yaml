@@ -1,0 +1,128 @@
+# hana_sql_exporter on Kubernetes.
+#
+# Create the config and password objects from local files instead of editing
+# them here:
+#   kubectl -n monitoring create configmap hana-sql-exporter-config \
+#     --from-file=hana_sql_exporter.toml
+#   kubectl -n monitoring create secret generic hana-sql-exporter-passwords \
+#     --from-file=d01=./d01.password --from-file=d02=./d02.password
+#
+# The config refers to the mounted password files, e.g. for tenant d01:
+#   password_file = "/etc/hana_sql_exporter/secrets/d01"
+# Updated Secret files are re-read after an authentication failure, so a
+# password rotation needs no restart. Config changes need a rollout:
+#   kubectl -n monitoring rollout restart deployment/hana-sql-exporter
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: monitoring
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: hana-sql-exporter
+  namespace: monitoring
+  labels:
+    app.kubernetes.io/name: hana-sql-exporter
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: hana-sql-exporter
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: hana-sql-exporter
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532 # makes the Secret files group-readable for the exporter
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: hana-sql-exporter
+          # Pin a released version (or digest); never deploy :latest.
+          image: ghcr.io/razims/hana_sql_exporter:v2.0.0
+          args:
+            - --config=/etc/hana_sql_exporter/hana_sql_exporter.toml
+            - --timeout=10s
+          ports:
+            - name: http
+              containerPort: 9658
+          # With basic auth in --web.config.file, every path (including
+          # /healthz) requires credentials; use tcpSocket probes instead:
+          #   tcpSocket: {port: http}
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 30
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: config
+              mountPath: /etc/hana_sql_exporter/hana_sql_exporter.toml
+              subPath: hana_sql_exporter.toml
+              readOnly: true
+            - name: passwords
+              mountPath: /etc/hana_sql_exporter/secrets
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: hana-sql-exporter-config
+        - name: passwords
+          secret:
+            secretName: hana-sql-exporter-passwords
+            defaultMode: 0440 # root:fsGroup, read-only for the exporter's group
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: hana-sql-exporter
+  namespace: monitoring
+  labels:
+    app.kubernetes.io/name: hana-sql-exporter
+spec:
+  selector:
+    app.kubernetes.io/name: hana-sql-exporter
+  ports:
+    - name: http
+      port: 9658
+      targetPort: http
+---
+# Only Prometheus may scrape: metrics contain business data and every scrape
+# runs queries against HANA. Adjust the selector to your Prometheus pods.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: hana-sql-exporter
+  namespace: monitoring
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: hana-sql-exporter
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: prometheus
+      ports:
+        - port: 9658
