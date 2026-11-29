@@ -67,6 +67,34 @@
   sql = "select days_between(min(sys_start_time), current_timestamp) from <SCHEMA>.m_backup_catalog"
 
 [[metrics]]
+  name = "hdb_last_backup_age_seconds"
+  help = "Seconds since the start of the latest successful backup, per backup type."
+  metrictype = "gauge"
+  sql = """
+    select seconds_between(max(sys_start_time), current_timestamp) as age, entry_type_name as type
+      from <SCHEMA>.m_backup_catalog
+     where state_name = 'successful'
+     group by entry_type_name"""
+
+[[metrics]]
+  name = "hdb_disk_used_percent"
+  help = "Used share of the disk device per host and usage type, in percent."
+  metrictype = "gauge"
+  sql = "select round(used_size * 100 / total_device_size, 2), host, usage_type from <SCHEMA>.m_disks where total_device_size > 0"
+
+[[metrics]]
+  name = "hdb_disk_used_bytes"
+  help = "Used bytes of the disk device per host and usage type."
+  metrictype = "gauge"
+  sql = "select used_size, host, usage_type from <SCHEMA>.m_disks"
+
+[[metrics]]
+  name = "hdb_disk_size_bytes"
+  help = "Size of the disk device in bytes per host and usage type."
+  metrictype = "gauge"
+  sql = "select total_device_size, host, usage_type from <SCHEMA>.m_disks"
+
+[[metrics]]
   name = "hdb_replication_status"
   help = "System replication status per service: 1 active, -1 error, 0 other (syncing, initializing, unknown)."
   metrictype = "gauge"
@@ -103,6 +131,12 @@
       join <SCHEMA>.m_services s on c.host = s.host and c.port = s.port
      where c.logical_connection_id = c.connection_id and c.own = 'FALSE'
      group by s.host, s.service_name, c.connection_status"""
+
+[[metrics]]
+  name = "hdb_info"
+  help = "Database information as labels (value is always 1)."
+  metrictype = "gauge"
+  sql = "select 1, version, system_id, host from <SCHEMA>.m_database"
 
 [[metrics]]
   name = "hdb_uptime_days"
