@@ -133,7 +133,7 @@ func exit(msg string, err error) {
 }
 
 // prepare, establish, check and return connection to hana db
-func (config *Config) getConnection(tId int, secretMap internal.Secret) *sql.DB {
+func (config *Config) getConnection(tId int, secretMap *internal.Secret) *sql.DB {
 
 	pw, err := GetPassword(secretMap, config.Tenants[tId].Name)
 	if err != nil {
@@ -167,7 +167,7 @@ func (config *Config) dbConnect(tId int, pw string) *sql.DB {
 	if err != nil {
 		return nil
 	}
-	connector.SetTimeout(time.Duration(config.Timeout) * time.Second)
+	connector.SetTimeout(config.timeout())
 
 	db := sql.OpenDB(connector)
 	db.SetMaxOpenConns(25)
@@ -175,6 +175,18 @@ func (config *Config) dbConnect(tId int, pw string) *sql.DB {
 	db.SetConnMaxLifetime(5 * time.Minute)
 
 	return db
+}
+
+// maxTimeoutSeconds bounds the configured timeout so the conversion to
+// time.Duration cannot overflow.
+const maxTimeoutSeconds = 3600
+
+// timeout returns the configured scrape timeout as a duration.
+func (config *Config) timeout() time.Duration {
+	if config.Timeout > maxTimeoutSeconds {
+		return maxTimeoutSeconds * time.Second
+	}
+	return time.Duration(config.Timeout) * time.Second
 }
 
 func low(str string) string {

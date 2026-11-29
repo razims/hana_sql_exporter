@@ -170,8 +170,8 @@ func (config *Config) Web() error {
 	server := &http.Server{
 		Addr:         ":" + config.port,
 		Handler:      mux,
-		WriteTimeout: time.Duration(config.Timeout+2) * time.Second,
-		ReadTimeout:  time.Duration(config.Timeout+2) * time.Second,
+		WriteTimeout: config.timeout() + 2*time.Second,
+		ReadTimeout:  config.timeout() + 2*time.Second,
 	}
 	err = server.ListenAndServe()
 	if err != nil {
@@ -226,7 +226,7 @@ func (config *Config) CollectMetrics() []MetricData {
 func (config *Config) CollectMetric(mPos int) []MetricRecord {
 
 	// set timeout
-	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(time.Duration(config.Timeout)*time.Second))
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(config.timeout()))
 	defer cancel()
 
 	tenantCnt := len(config.Tenants)
@@ -259,7 +259,7 @@ func (config *Config) CollectMetric(mPos int) []MetricRecord {
 func (config *Config) GetMetricData(mPos, tPos int) []MetricRecord {
 
 	sel := config.GetSelection(mPos, tPos)
-	if "" == sel {
+	if sel == "" {
 		return nil
 	}
 
@@ -302,7 +302,7 @@ func (config *Config) GetSelection(mPos, tPos int) string {
 
 	// metrics schema filter must include a tenant schema
 	var schema string
-	if schema = FirstValueInSlice(config.Metrics[mPos].SchemaFilter, config.Tenants[tPos].Schemas); 0 == len(schema) {
+	if schema = FirstValueInSlice(config.Metrics[mPos].SchemaFilter, config.Tenants[tPos].Schemas); len(schema) == 0 {
 		log.WithFields(log.Fields{
 			"metric": config.Metrics[mPos].Name,
 			"tenant": config.Tenants[tPos].Name,
@@ -359,7 +359,7 @@ func (tenant *TenantInfo) GetMetricRows(rows *sql.Rows) ([]MetricRecord, error) 
 				return nil, errors.Wrap(err, "GetMetricRows(colval is null)")
 			}
 
-			if 0 == i {
+			if i == 0 {
 
 				// the first column must be the float value
 				data.Value, err = strconv.ParseFloat(string(colval), 64)
@@ -495,23 +495,4 @@ func FirstValueInSlice(subSlice []string, slice []string) string {
 		}
 	}
 	return ""
-}
-
-// ---------------------------------------------------------------------
-
-// GetTestData1 - for testing purpose only
-func (config *Config) GetTestData1(mPos, tPos int) []MetricRecord {
-	mr := []MetricRecord{
-		{
-			999.0,
-			[]string{"l" + strconv.Itoa(mPos) + strconv.Itoa(tPos)},
-			[]string{"lv" + strconv.Itoa(mPos) + strconv.Itoa(tPos)},
-		},
-	}
-	return mr
-}
-
-// GetTestData2 - for testing purpose only
-func (config *Config) GetTestData2(mPos, tPos int) []MetricRecord {
-	return nil
 }

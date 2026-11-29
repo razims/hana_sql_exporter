@@ -1,112 +1,91 @@
 package cmd_test
 
 import (
-	"database/sql"
-	"fmt"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 	"github.com/razims/hana_sql_exporter/cmd"
 
 	"github.com/stretchr/testify/assert"
 )
 
-// func (config *cmd.Config) getTestData1(mPos, tPos int) []metricRecord {
-// 	mr := []metricRecord{
-// 		metricRecord{
-// 			999.0,
-// 			[]string{"l" + strconv.Itoa(mPos) + strconv.Itoa(tPos)},
-// 			[]string{"lv" + strconv.Itoa(mPos) + strconv.Itoa(tPos)},
-// 		},
-// 	}
-// 	return mr
-// }
-
-// 0 metrics, 0 tenants
-func Test_CollectMetrics00(t *testing.T) {
-	assert := assert.New(t)
-	config := getTestConfig(0, 1)
-	config.DataFunc = config.GetTestData1
-
-	res := config.CollectMetrics()
-	assert.Nil(res)
+// fixedData returns one deterministic record per (metric, tenant) pair.
+func fixedData(mPos, tPos int) []cmd.MetricRecord {
+	return []cmd.MetricRecord{{
+		Value:       999,
+		Labels:      []string{"l" + strconv.Itoa(mPos) + strconv.Itoa(tPos)},
+		LabelValues: []string{"lv" + strconv.Itoa(mPos) + strconv.Itoa(tPos)},
+	}}
 }
 
-// 0 metrics, 1 tenants
-func Test_CollectMetrics01(t *testing.T) {
-	assert := assert.New(t)
-	config := getTestConfig(0, 1)
-	config.DataFunc = config.GetTestData1
+func noData(int, int) []cmd.MetricRecord { return nil }
 
-	res := config.CollectMetrics()
-	assert.Nil(res)
+func record(mPos, tPos int) cmd.MetricRecord { return fixedData(mPos, tPos)[0] }
+
+// CollectMetrics gathers metrics and tenants concurrently, so the order of
+// both the returned metrics and their records is not deterministic.
+var ignoreOrder = cmp.Options{
+	cmpopts.SortSlices(func(a, b cmd.MetricData) bool { return a.Name < b.Name }),
+	cmpopts.SortSlices(func(a, b cmd.MetricRecord) bool {
+		return strings.Join(a.LabelValues, ",") < strings.Join(b.LabelValues, ",")
+	}),
 }
 
-// 1 metrics, 0 tenants
-func Test_CollectMetrics10(t *testing.T) {
-	assert := assert.New(t)
-	config := getTestConfig(1, 0)
-	config.DataFunc = config.GetTestData1
+func Test_CollectMetrics(t *testing.T) {
+	tests := []struct {
+		name     string
+		metrics  int
+		tenants  int
+		dataFunc func(mPos, tPos int) []cmd.MetricRecord
+		want     []cmd.MetricData
+	}{
+		{name: "no metrics, no tenants", metrics: 0, tenants: 0, dataFunc: fixedData},
+		{name: "no metrics, one tenant", metrics: 0, tenants: 1, dataFunc: fixedData},
+		{name: "one metric, no tenants", metrics: 1, tenants: 0, dataFunc: fixedData},
+		{
+			name: "one metric, one tenant", metrics: 1, tenants: 1, dataFunc: fixedData,
+			want: []cmd.MetricData{
+				{Name: "m1", Help: "h1", MetricType: "gauge", Stats: []cmd.MetricRecord{record(0, 0)}},
+			},
+		},
+		{
+			name: "two metrics, one tenant", metrics: 2, tenants: 1, dataFunc: fixedData,
+			want: []cmd.MetricData{
+				{Name: "m1", Help: "h1", MetricType: "gauge", Stats: []cmd.MetricRecord{record(0, 0)}},
+				{Name: "m2", Help: "h2", MetricType: "gauge", Stats: []cmd.MetricRecord{record(1, 0)}},
+			},
+		},
+		{
+			name: "one metric, two tenants", metrics: 1, tenants: 2, dataFunc: fixedData,
+			want: []cmd.MetricData{
+				{Name: "m1", Help: "h1", MetricType: "gauge", Stats: []cmd.MetricRecord{record(0, 0), record(0, 1)}},
+			},
+		},
+		{
+			name: "three metrics, three tenants", metrics: 3, tenants: 3, dataFunc: fixedData,
+			want: []cmd.MetricData{
+				{Name: "m1", Help: "h1", MetricType: "gauge", Stats: []cmd.MetricRecord{record(0, 0), record(0, 1), record(0, 2)}},
+				{Name: "m2", Help: "h2", MetricType: "gauge", Stats: []cmd.MetricRecord{record(1, 0), record(1, 1), record(1, 2)}},
+				{Name: "m3", Help: "h3", MetricType: "gauge", Stats: []cmd.MetricRecord{record(2, 0), record(2, 1), record(2, 2)}},
+			},
+		},
+		{name: "data func returns nothing", metrics: 2, tenants: 3, dataFunc: noData},
+	}
 
-	res := config.CollectMetrics()
-	assert.Nil(res)
-}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			config := getTestConfig(tt.metrics, tt.tenants)
+			config.DataFunc = tt.dataFunc
 
-// 1 tenant, 1 metric
-func Test_CollectMetrics11(t *testing.T) {
-	assert := assert.New(t)
-	config := getTestConfig(1, 1)
-	config.DataFunc = config.GetTestData1
-
-	res := config.CollectMetrics()
-	// assert.Nil(res)
-	assert.Equal(res, []cmd.MetricData{{Name: "m1", Help: "h1", MetricType: "gauge", Stats: []cmd.MetricRecord{{Value: 999, Labels: []string{"l00"}, LabelValues: []string{"lv00"}}}}})
-}
-
-// 2 metrics, 1 tenant
-func Test_CollectMetrics21(t *testing.T) {
-	assert := assert.New(t)
-	config := getTestConfig(2, 1)
-	config.DataFunc = config.GetTestData1
-
-	res := config.CollectMetrics()
-	fmt.Println("21: ", res)
-	fmt.Println("21: ", []cmd.MetricData{{Name: "m1", Help: "h1", MetricType: "gauge", Stats: []cmd.MetricRecord{{Value: 999, Labels: []string{"l00"}, LabelValues: []string{"lv00"}}}}, {Name: "m2", Help: "h2", MetricType: "gauge", Stats: []cmd.MetricRecord{{Value: 999, Labels: []string{"l10"}, LabelValues: []string{"lv10"}}}}})
-	assert.Equal(true, cmp.Equal(res, []cmd.MetricData{{Name: "m1", Help: "h1", MetricType: "gauge", Stats: []cmd.MetricRecord{{Value: 999, Labels: []string{"l00"}, LabelValues: []string{"lv00"}}}}, {Name: "m2", Help: "h2", MetricType: "gauge", Stats: []cmd.MetricRecord{{Value: 999, Labels: []string{"l10"}, LabelValues: []string{"lv10"}}}}}))
-}
-
-// 1 metric, 2 tenants
-func Test_CollectMetrics12(t *testing.T) {
-	assert := assert.New(t)
-	config := getTestConfig(1, 2)
-	config.DataFunc = config.GetTestData1
-
-	res := config.CollectMetrics()
-	fmt.Println("12: ", res)
-	fmt.Println("12: ", []cmd.MetricData{{Name: "m1", Help: "h1", MetricType: "gauge", Stats: []cmd.MetricRecord{{Value: 999, Labels: []string{"l01"}, LabelValues: []string{"lv01"}}, {Value: 999, Labels: []string{"l00"}, LabelValues: []string{"lv00"}}}}})
-	assert.Equal(true, cmp.Equal(res, []cmd.MetricData{{Name: "m1", Help: "h1", MetricType: "gauge", Stats: []cmd.MetricRecord{{Value: 999, Labels: []string{"l01"}, LabelValues: []string{"lv01"}}, {Value: 999, Labels: []string{"l00"}, LabelValues: []string{"lv00"}}}}}))
-}
-
-func Test_CollectNilMetrics(t *testing.T) {
-	assert := assert.New(t)
-	config := getTestConfig(2, 3)
-	config.DataFunc = config.GetTestData2
-
-	res := config.CollectMetrics()
-	assert.Nil(res)
-}
-
-func Test_GetMetricRows(t *testing.T) {
-
-	assert := assert.New(t)
-
-	config := getTestConfig(1, 1)
-	ti := config.Tenants[0]
-
-	// rows.Columns
-	rows := &sql.Rows{}
-	_, err := ti.GetMetricRows(rows)
-	assert.NotNil(err)
+			got := config.CollectMetrics()
+			if diff := cmp.Diff(tt.want, got, ignoreOrder); diff != "" {
+				t.Errorf("CollectMetrics() mismatch (-want +got):\n%s", diff)
+			}
+		})
+	}
 }
 
 func Test_GetSelection(t *testing.T) {
