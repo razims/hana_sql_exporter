@@ -12,183 +12,79 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+// Package cmd implements the hana_sql_exporter command line.
 package cmd
 
 import (
-	"database/sql"
 	"fmt"
-	"os"
-	"strings"
-	"time"
+	"io"
+	"log/slog"
 
-	goHdbDriver "github.com/SAP/go-hdb/driver"
-	homedir "github.com/mitchellh/go-homedir"
-	"github.com/pkg/errors"
-	"github.com/razims/hana_sql_exporter/internal"
-	log "github.com/sirupsen/logrus"
+	"github.com/prometheus/common/version"
 	"github.com/spf13/cobra"
-	"github.com/spf13/viper"
 )
 
-// TenantInfo - tennant data
-type TenantInfo struct {
-	Name    string
-	Tags    []string
-	ConnStr string
-	User    string
-	Usage   string
-	Schemas []string
-	conn    *sql.DB
+const exporterName = "hana_sql_exporter"
+
+// rootOptions are shared by all subcommands.
+type rootOptions struct {
+	configFile string
+	logLevel   string
+	logFormat  string
+	logger     *slog.Logger
 }
 
-// MetricInfo - metric data
-type MetricInfo struct {
-	Name         string
-	Help         string
-	MetricType   string
-	TagFilter    []string
-	SchemaFilter []string
-	SQL          string
-}
-
-// Config struct with config file infos
-type Config struct {
-	Secret   []byte
-	Tenants  []TenantInfo
-	Metrics  []MetricInfo
-	DataFunc func(mPos, tPos int) []MetricRecord
-	Timeout  uint
-	port     string
-}
-
-var cfgFile string
-
-// RootCmd represents the base command when called without any subcommands
-var RootCmd = &cobra.Command{
-	Use:   "hana_sql_exporter",
-	Short: "The purpose of this hana_sql_exporter is to support monitoring SAP and SAP HanaDB instances with Prometheus and Grafana.",
-	Long:  `The purpose of the hana_sql_exporter is to support monitoring SAP and SAP HanaDB instances with Prometheus and Grafana. As the name suggests, with the hana_sql_exporter a sql select is responsible for the data retrieval. By definition the first column must represent the value of the metric. The following columns are used as labels and must be string values.`,
-	// Uncomment the following line if your bare application
-	// has an action associated with it:
-	//	Run: func(cmd *cobra.Command, args []string) { },
-}
-
-// Execute adds all child commands to the root command and sets flags appropriately.
-// This is called by main.main(). It only needs to happen once to the rootCmd.
-func Execute() {
-	if err := RootCmd.Execute(); err != nil {
-		exit("RootCmd can't be executed: ", err)
+// Execute runs the command line and returns the process exit code.
+func Execute() int {
+	if err := newRootCmd().Execute(); err != nil {
+		return 1
 	}
+	return 0
 }
 
-func init() {
-	cobra.OnInitialize(initConfig)
+func newRootCmd() *cobra.Command {
+	o := &rootOptions{}
+	root := &cobra.Command{
+		Use:   exporterName,
+		Short: "Prometheus exporter for SAP HANA, driven by configurable SQL queries",
+		Long: `hana_sql_exporter runs the SQL queries of its config file against SAP HANA tenants
+and exposes the results as Prometheus metrics. The first column of a query is the
+sample value; every further column becomes a label.`,
+		Version:       version.Info(),
+		SilenceUsage:  true,
+		SilenceErrors: false,
+		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
+			logger, err := newLogger(o.logLevel, o.logFormat, cmd.ErrOrStderr())
+			if err != nil {
+				return err
+			}
+			o.logger = logger
+			slog.SetDefault(logger)
+			return nil
+		},
+	}
+	root.SetVersionTemplate("{{.Version}}\n")
+	f := root.PersistentFlags()
+	f.StringVarP(&o.configFile, "config", "c", exporterName+".toml", "path of the config file")
+	f.StringVar(&o.logLevel, "log.level", "info", "log level: debug, info, warn or error")
+	f.StringVar(&o.logFormat, "log.format", "logfmt", "log format: logfmt or json")
 
-	RootCmd.PersistentFlags().StringVarP(&cfgFile, "config", "c", "", "config file (default is $HOME/.hana_sql_exporter.toml)")
-
+	root.AddCommand(newWebCmd(o), newCheckCmd(o))
+	return root
 }
 
-// initConfig reads in config file and ENV variables if set.
-func initConfig() {
-	if cfgFile != "" {
-		// Use config file from the flag.
-		viper.SetConfigFile(cfgFile)
-	} else {
-		// Find home directory.
-		home, err := homedir.Dir()
-		if err != nil {
-			exit("Homedir can't be found: ", err)
-		}
-
-		// Search config in home directory with name ".hana_sql_exporter" (without extension).
-		viper.AddConfigPath(home)
-		viper.SetConfigType("toml")
-		viper.SetConfigName(".hana_sql_exporter.toml")
+func newLogger(level, format string, w io.Writer) (*slog.Logger, error) {
+	var lvl slog.Level
+	if err := lvl.UnmarshalText([]byte(level)); err != nil {
+		return nil, fmt.Errorf("invalid --log.level %q: %w", level, err)
 	}
-
-	// viper.AutomaticEnv() // read in environment variables that match
-
-}
-
-// read and unmarshal configfile into Config struct
-func getConfig() (*Config, error) {
-	var config Config
-
-	// If a config file is found, read it in.
-	if err := viper.ReadInConfig(); err != nil {
-		return nil, errors.Wrap(err, "getConfig(ReadInConfig)")
+	opts := &slog.HandlerOptions{Level: lvl}
+	switch format {
+	case "logfmt":
+		return slog.New(slog.NewTextHandler(w, opts)), nil
+	case "json":
+		return slog.New(slog.NewJSONHandler(w, opts)), nil
+	default:
+		return nil, fmt.Errorf("invalid --log.format %q: must be logfmt or json", format)
 	}
-
-	if err := viper.Unmarshal(&config); err != nil {
-		return nil, errors.Wrap(err, "getConfig(Unmarshal)")
-	}
-
-	return &config, nil
-}
-
-// exit program with error message
-func exit(msg string, err error) {
-	fmt.Println(msg, err)
-	os.Exit(1)
-}
-
-// prepare, establish, check and return connection to hana db
-func (config *Config) getConnection(tId int, secretMap *internal.Secret) *sql.DB {
-
-	pw, err := GetPassword(secretMap, config.Tenants[tId].Name)
-	if err != nil {
-		log.WithFields(log.Fields{
-			"tenant": config.Tenants[tId].Name,
-		}).Error("Cannot find password for tenant.")
-		return nil
-	}
-	db := config.dbConnect(tId, pw)
-	if db == nil {
-		log.WithFields(log.Fields{
-			"tenant": config.Tenants[tId].Name,
-		}).Error("Can't get connection.")
-		return nil
-	}
-	// defer db.Close()
-
-	if err := db.Ping(); err != nil {
-		log.WithFields(log.Fields{
-			"tenant": config.Tenants[tId].Name,
-		}).Error("Cannot ping tenant. Perhaps wrong password?")
-		return nil
-	}
-	return db
-}
-
-// connect to hana db
-func (config *Config) dbConnect(tId int, pw string) *sql.DB {
-
-	connector, err := goHdbDriver.NewDSNConnector("hdb://" + config.Tenants[tId].User + ":" + pw + "@" + config.Tenants[tId].ConnStr)
-	if err != nil {
-		return nil
-	}
-	connector.SetTimeout(config.timeout())
-
-	db := sql.OpenDB(connector)
-	db.SetMaxOpenConns(25)
-	db.SetMaxIdleConns(25)
-	db.SetConnMaxLifetime(5 * time.Minute)
-
-	return db
-}
-
-// maxTimeoutSeconds bounds the configured timeout so the conversion to
-// time.Duration cannot overflow.
-const maxTimeoutSeconds = 3600
-
-// timeout returns the configured scrape timeout as a duration.
-func (config *Config) timeout() time.Duration {
-	if config.Timeout > maxTimeoutSeconds {
-		return maxTimeoutSeconds * time.Second
-	}
-	return time.Duration(config.Timeout) * time.Second
-}
-
-func low(str string) string {
-	return strings.TrimSpace(strings.ToLower(str))
 }
