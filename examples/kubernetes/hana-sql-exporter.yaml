@@ -37,6 +37,9 @@ spec:
       automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532 # makes the Secret files group-readable for the exporter
         seccompProfile:
           type: RuntimeDefault
       containers:
@@ -49,6 +52,9 @@ spec:
           ports:
             - name: http
               containerPort: 9658
+          # With basic auth in --web.config.file, every path (including
+          # /healthz) requires credentials; use tcpSocket probes instead:
+          #   tcpSocket: {port: http}
           readinessProbe:
             httpGet:
               path: /healthz
@@ -84,7 +90,7 @@ spec:
         - name: passwords
           secret:
             secretName: hana-sql-exporter-passwords
-            defaultMode: 0400
+            defaultMode: 0440 # root:fsGroup, read-only for the exporter's group
 ---
 apiVersion: v1
 kind: Service

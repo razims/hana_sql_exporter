@@ -21,7 +21,8 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath \
 # distroless/static: CA certificates and tzdata, no shell, runs as non-root.
 FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=build /out/hana_sql_exporter /usr/local/bin/hana_sql_exporter
-USER nonroot:nonroot
+# Numeric UID/GID (distroless "nonroot"), so Kubernetes can verify runAsNonRoot.
+USER 65532:65532
 EXPOSE 9658
 ENTRYPOINT ["/usr/local/bin/hana_sql_exporter", "web"]
 CMD ["--config", "/etc/hana_sql_exporter/hana_sql_exporter.toml"]

@@ -118,6 +118,8 @@ hana_sql_exporter web --config hana_sql_exporter.toml
 ```
 
 Metrics are served at `http://localhost:9658/metrics`. `/healthz` is a liveness endpoint.
+With basic auth enabled in `--web.config.file`, every path including `/healthz` requires
+credentials, so use TCP probes in Kubernetes.
 
 | Flag | Default | Description |
 |---|---|---|
@@ -143,7 +145,7 @@ reached are reported as down and retried on every scrape.
 | `hana_sql_exporter_query_success{metric,tenant}` | 1 if the query succeeded during the scrape. |
 | `hana_sql_exporter_query_duration_seconds{metric,tenant}` | Query duration. |
 | `hana_sql_exporter_query_last_success_timestamp_seconds{metric,tenant}` | Time of the last successful query. |
-| `hana_sql_exporter_query_errors_total{metric,tenant,reason}` | Failed queries; `reason` is `timeout`, `query`, `scan`, `value`, `labels`, `duplicate` or `row_limit`. Details are logged. |
+| `hana_sql_exporter_query_errors_total{metric,tenant,reason}` | Failed queries; `reason` is `timeout`, `query`, `scan`, `value`, `labels`, `duplicate`, `row_limit` or `schema` (schema discovery failed, retried on the next scrape). Details are logged. |
 | `hana_sql_exporter_scrape_duration_seconds` | Scrape duration. |
 | `hana_sql_exporter_build_info` | Version information. |
 

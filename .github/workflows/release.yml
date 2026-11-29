@@ -77,4 +77,7 @@ jobs:
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/* --generate-notes --verify-tag
+        run: |
+          flags=()
+          case "$GITHUB_REF_NAME" in *-*) flags+=(--prerelease) ;; esac # e.g. v2.1.0-rc1
+          gh release create "$GITHUB_REF_NAME" dist/* --generate-notes --verify-tag "${flags[@]}"
