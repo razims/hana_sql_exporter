@@ -51,6 +51,11 @@ func Open(h Handler) *sql.DB {
 	return sql.OpenDB(&connector{h: h})
 }
 
+// OpenWithPing is like Open, but every ping returns ping().
+func OpenWithPing(h Handler, ping func() error) *sql.DB {
+	return sql.OpenDB(&connector{h: h, ping: ping})
+}
+
 // Common scan types, mirroring what go-hdb reports.
 var (
 	Int64      = reflect.TypeFor[int64]()
@@ -62,16 +67,24 @@ var (
 
 var errNotSupported = errors.New("fakedb: not supported")
 
-type connector struct{ h Handler }
+type connector struct {
+	h    Handler
+	ping func() error
+}
 
-func (c *connector) Connect(context.Context) (driver.Conn, error) { return &conn{h: c.h}, nil }
-func (c *connector) Driver() driver.Driver                        { return fakeDriver{} }
+func (c *connector) Connect(context.Context) (driver.Conn, error) {
+	return &conn{h: c.h, ping: c.ping}, nil
+}
+func (c *connector) Driver() driver.Driver { return fakeDriver{} }
 
 type fakeDriver struct{}
 
 func (fakeDriver) Open(string) (driver.Conn, error) { return nil, errNotSupported }
 
-type conn struct{ h Handler }
+type conn struct {
+	h    Handler
+	ping func() error
+}
 
 var (
 	_ driver.QueryerContext = (*conn)(nil)
@@ -81,7 +94,12 @@ var (
 func (*conn) Prepare(string) (driver.Stmt, error) { return nil, errNotSupported }
 func (*conn) Close() error                        { return nil }
 func (*conn) Begin() (driver.Tx, error)           { return nil, errNotSupported }
-func (*conn) Ping(context.Context) error          { return nil }
+func (c *conn) Ping(context.Context) error {
+	if c.ping != nil {
+		return c.ping()
+	}
+	return nil
+}
 
 func (c *conn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
 	res := c.h(query, args)
